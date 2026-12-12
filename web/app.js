@@ -1,4 +1,4 @@
-// IG 字幕翻譯前端：把連結送給 /api/jobs，輪詢進度，完成後播放／下載成品。
+// 影片字幕翻譯前端：把連結送給 /api/jobs，輪詢進度，完成後播放／下載成品。
 
 const JOBS_KEY = "igsub.jobs";
 const PASSWORD_KEY = "igsub.password";
@@ -74,12 +74,15 @@ function toast(text) {
   toast.timer = setTimeout(() => { el.hidden = true; }, 2600);
 }
 
-function looksLikeInstagram(raw) {
+function looksSupported(raw) {
+  // 只擋明顯貼錯的東西；網址細節由伺服器判斷並回覆具體原因
   try {
     const url = new URL(/^https?:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`);
-    return /^((www|m)\.)?instagram\.com$|^instagr\.am$/i.test(url.hostname) && url.pathname.length > 1;
+    return /(^|\.)(instagram\.com|instagr\.am|youtube\.com|youtu\.be)$/i.test(url.hostname) && url.pathname.length > 1;
   } catch { return false; }
 }
+
+const SITE_NAMES = { ig: "Instagram", yt: "YouTube" };
 
 const langLabel = (code) => languages.find((l) => l.code === code)?.label || code;
 
@@ -159,7 +162,7 @@ function startClock(job) {
 
 function renderJob(job) {
   $("job-title").textContent = `${job.code} → ${langLabel(job.target_lang)}字幕`;
-  $("job-sub").textContent = `instagram.com/…/${job.code}`;
+  $("job-sub").textContent = SITE_NAMES[job.site] || "";
   renderStages(job);
   startClock(job);
   const finished = job.state === "done" || job.state === "failed";
@@ -171,7 +174,7 @@ function renderJob(job) {
 
 function showResult(job) {
   if (!$("result").hidden && $("result").dataset.job === job.id) return;
-  const name = `ig-${job.code}-${job.target_lang}`;
+  const name = `${job.site || "video"}-${job.code}-${job.target_lang}`;
   const videoUrl = `api/jobs/${job.id}/video`;
   $("result").dataset.job = job.id;
   $("video").src = videoUrl;
@@ -190,7 +193,7 @@ function showResult(job) {
 async function prepareShare(job, videoUrl, filename) {
   // 手機上要用系統分享面板才能把影片「儲存到相簿」。分享必須在點擊當下立刻呼叫，所以先把檔案抓好。
   $("share-video").hidden = true;
-  if (!navigator.canShare) return;
+  if (!navigator.canShare || job.result.size > 100e6) return; // 大檔整個讀進記憶體會撐爆手機瀏覽器
   try {
     const blob = await (await fetch(videoUrl)).blob();
     const file = new File([blob], filename, { type: "video/mp4" });
@@ -251,8 +254,8 @@ async function track(id, alive) {
 
 async function submit() {
   const url = $("url-input").value.trim();
-  if (!looksLikeInstagram(url)) {
-    throw new ApiError(400, "請貼上 Instagram 影片的連結，例如 https://www.instagram.com/reel/XXXX/");
+  if (!looksSupported(url)) {
+    throw new ApiError(400, "請貼上 Instagram 或 YouTube 的影片連結。");
   }
   const password = $("password-input").value;
   const job = await api("/jobs", {

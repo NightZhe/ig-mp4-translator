@@ -7,16 +7,16 @@ import subprocess
 
 from .common import LANGS, WORK, UserError, read_json, text_width
 
-MAX_BYTES = 95 * 1024 * 1024  # 成品大小上限
 POSITIONS = ("lowest", "bottom", "middle", "top")
 
 
 def probe(path) -> dict:
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(path)],
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)],
         check=True, capture_output=True, text=True,
     ).stdout
-    streams = json.loads(out)["streams"]
+    data = json.loads(out)
+    streams = data["streams"]
     video = next((s for s in streams if s["codec_type"] == "video"), None)
     if not video:
         raise UserError("下載到的檔案裡沒有影像。")
@@ -27,7 +27,12 @@ def probe(path) -> dict:
         rotation = int(side.get("rotation", rotation) or 0)
     if abs(rotation) in (90, 270):  # ffmpeg 會自動轉正，字幕要用轉正後的尺寸排版
         w, h = h, w
-    return {"width": w, "height": h, "audio_codec": audio["codec_name"] if audio else None}
+    return {
+        "width": w,
+        "height": h,
+        "audio_codec": audio["codec_name"] if audio else None,
+        "duration": float(data.get("format", {}).get("duration") or 0),
+    }
 
 
 def wrap(text: str, max_units: int) -> list[str]:
@@ -151,10 +156,6 @@ def main() -> None:
     (WORK / "subtitles.original.srt").write_text(build_srt(cues, "text"), encoding="utf-8")
 
     out = WORK / "output.mp4"
-    for crf in (20, 27, 33):
-        encode("source.mp4", "output.mp4", crf, info["audio_codec"])
-        if out.stat().st_size <= MAX_BYTES:
-            break
-    else:
-        raise UserError("輸出的影片超過 95 MB，無法提供下載，請改用較短的影片。")
+    crf = 20 if info["duration"] <= 300 else 23  # 長影片壓縮多一點，檔案才不會太大
+    encode("source.mp4", "output.mp4", crf, info["audio_codec"])
     print(f"rendered {out} ({out.stat().st_size / 1e6:.1f} MB, {info['width']}x{info['height']})")

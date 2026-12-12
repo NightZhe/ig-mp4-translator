@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pipeline.common import UserError, text_width
-from pipeline.download import normalize_url
+from pipeline.download import normalize_url, parse_url
 from pipeline.render import ass_time, build_ass, build_srt, srt_time, wrap
 from pipeline.transcribe import MAX_WIDTH, build_cues
 
@@ -22,6 +22,38 @@ class UrlTest(unittest.TestCase):
         for bad in ("https://example.com/reel/1", "https://instagram.com.evil.io/reel/1", "https://www.instagram.com/", ""):
             with self.assertRaises(UserError):
                 normalize_url(bad)
+
+
+    def test_youtube_links_are_recognized_in_every_common_form(self):
+        expected = {"site": "yt", "code": "s67KyXPtJs8", "url": "https://www.youtube.com/watch?v=s67KyXPtJs8"}
+        for raw in (
+            "https://www.youtube.com/watch?v=s67KyXPtJs8",
+            "https://www.youtube.com/watch?v=s67KyXPtJs8&list=PLabc&index=3&t=42s",
+            "https://youtu.be/s67KyXPtJs8?si=tracking",
+            "m.youtube.com/watch?v=s67KyXPtJs8",
+            "https://www.youtube.com/shorts/s67KyXPtJs8?feature=share",
+            "https://www.youtube.com/live/s67KyXPtJs8",
+            "https://www.youtube.com/embed/s67KyXPtJs8",
+        ):
+            self.assertEqual(parse_url(raw), expected, raw)
+
+    def test_instagram_link_reports_site_and_code(self):
+        self.assertEqual(
+            parse_url("https://www.instagram.com/someone/reel/DAbc_12-x/?igsh=1"),
+            {"site": "ig", "code": "DAbc_12-x", "url": "https://www.instagram.com/someone/reel/DAbc_12-x/"},
+        )
+
+    def test_rejects_youtube_links_without_a_video(self):
+        for bad in (
+            "https://www.youtube.com/",
+            "https://www.youtube.com/@somechannel",
+            "https://www.youtube.com/playlist?list=PLabc",
+            "https://www.youtube.com/watch?v=short",
+            "https://youtu.be/",
+            "https://youtube.com.evil.io/watch?v=s67KyXPtJs8",
+        ):
+            with self.assertRaises(UserError, msg=bad):
+                parse_url(bad)
 
 
 class CueTest(unittest.TestCase):

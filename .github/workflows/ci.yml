@@ -60,21 +60,20 @@ jobs:
         run: |
           docker run -d --name app -p 8000:8000 -e PORT=8000 igsub
           for i in $(seq 1 30); do curl -fs localhost:8000/api/health && break || sleep 1; done
-          curl -fs localhost:8000/ | grep -q "IG 字幕翻譯"
+          curl -fs localhost:8000/ | grep -q "影片字幕翻譯"
+          docker exec app deno --version
           curl -fs localhost:8000/api/config
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/api/jobs -H 'Content-Type: application/json' -d '{"url":"https://example.com/x"}')" = 400
           docker logs app
 
-      # 參考用：看 Instagram 對雲端主機的下載請求怎麼回應。結果不影響 CI 成敗。
-      - name: instagram reachability (informational)
+      # 參考用：看 YouTube 對雲端主機的下載請求怎麼回應（它常擋機房 IP）。結果不影響 CI 成敗。
+      - name: youtube download (informational)
         continue-on-error: true
         run: |
-          id=$(curl -fs -X POST localhost:8000/api/jobs -H 'Content-Type: application/json' \
-            -d '{"url":"https://www.instagram.com/reel/C0000000000/"}' | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-          for i in $(seq 1 40); do
-            state=$(curl -fs "localhost:8000/api/jobs/$id" | python -c 'import json,sys; j=json.load(sys.stdin); print(j["state"], "|", j["error"])')
-            case "$state" in done*|failed*) break;; esac
-            sleep 3
-          done
-          echo "$state"
-          docker logs app 2>&1 | tail -20
+          mkdir -p yt && chmod a+rwx yt
+          docker run --rm -v "$PWD/yt:/work" -e WORK_DIR=/work \
+            -e VIDEO_URL="https://www.youtube.com/watch?v=jNQXAC9IVRw" igsub sh -c '
+              python -m pipeline download; code=$?
+              cat /work/error.json 2>/dev/null
+              ffprobe -v error -show_entries stream=codec_name,width,height -of compact /work/source.mp4
+              exit $code'

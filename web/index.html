@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="light dark">
-  <title>IG 字幕翻譯</title>
+  <title>影片字幕翻譯</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e4572e'/%3E%3Crect x='6' y='18' width='20' height='3.5' rx='1.75' fill='%23fff'/%3E%3Crect x='10' y='23.5' width='12' height='3' rx='1.5' fill='%23fff' opacity='.7'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -13,7 +13,7 @@
   <header class="top">
     <div class="brand">
       <span class="logo" aria-hidden="true"><i></i><i></i></span>
-      <h1>IG 字幕翻譯</h1>
+      <h1>影片字幕翻譯</h1>
     </div>
   </header>
 
@@ -21,10 +21,10 @@
     <!-- 送出新影片 -->
     <section id="compose" class="card" hidden>
       <form id="job-form" novalidate>
-        <label for="url-input">Instagram 影片連結</label>
+        <label for="url-input">影片連結（Instagram 或 YouTube）</label>
         <div class="url-row">
           <input id="url-input" type="url" inputmode="url" autocomplete="off" spellcheck="false"
-                 placeholder="https://www.instagram.com/reel/…" required>
+                 placeholder="貼上 IG 或 YouTube 的影片網址" required>
           <button id="paste" class="ghost" type="button">貼上</button>
         </div>
 
@@ -63,7 +63,7 @@
 
         <p id="form-error" class="error" role="alert" hidden></p>
         <button id="submit" class="primary" type="submit">產生字幕影片</button>
-        <p class="hint">一支一分鐘的影片大約需要 1–3 分鐘。送出後可以關掉頁面，回來再從「最近的影片」看結果。</p>
+        <p class="hint">一分鐘的短片大約需要 1–3 分鐘，長影片會更久（上限 30 分鐘的影片）。送出後可以關掉頁面，回來再從「最近的影片」看結果。</p>
       </form>
     </section>
 

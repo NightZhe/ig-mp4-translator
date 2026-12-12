@@ -5,6 +5,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 
+# deno：yt-dlp 下載 YouTube 時要用它執行 YouTube 的播放器腳本
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
+
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

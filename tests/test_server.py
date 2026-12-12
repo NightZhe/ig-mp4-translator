@@ -50,11 +50,27 @@ class ServerTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail("job did not finish")
 
+    def test_youtube_link_is_accepted_and_passed_on_normalized(self):
+        seen = {}
+
+        def stage(job, name):
+            seen["url"] = job.url
+            return "stop"
+
+        server.run_stage = stage
+        res = self.client.post("/api/jobs", json={"url": "https://youtu.be/s67KyXPtJs8?si=abc"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual((res.json()["site"], res.json()["code"]), ("yt", "s67KyXPtJs8"))
+        self.wait(res.json()["id"])
+        self.assertEqual(seen["url"], "https://www.youtube.com/watch?v=s67KyXPtJs8")
+        self.assertEqual(self.client.post("/api/jobs", json={"url": "https://www.youtube.com/@channel"}).status_code, 400)
+
     def test_job_runs_all_stages_and_serves_result(self):
         server.run_stage = fake_stage()
         res = self.client.post("/api/jobs", json={"url": "https://www.instagram.com/reel/DAbc123/?igsh=x"})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["code"], "DAbc123")
+        self.assertEqual(res.json()["site"], "ig")
         job = self.wait(res.json()["id"])
         self.assertEqual(job["state"], "done")
         self.assertEqual(set(job["stages"].values()), {"done"})
@@ -88,7 +104,7 @@ class ServerTest(unittest.TestCase):
     def test_serves_frontend(self):
         res = self.client.get("/")
         self.assertEqual(res.status_code, 200)
-        self.assertIn("IG 字幕翻譯", res.text)
+        self.assertIn("影片字幕翻譯", res.text)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""IG 字幕翻譯的網站服務：提供前端頁面與 API，並在背景依序處理影片。
+"""影片字幕翻譯的網站服務：提供前端頁面與 API，並在背景依序處理影片。
 
 每支影片的四個步驟（下載、語音辨識、翻譯、燒字幕）各自用子程序跑 `python -m pipeline <步驟>`，
 步驟結束記憶體就還給系統，服務閒置時只佔很少資源。
@@ -9,7 +9,6 @@ import hmac
 import json
 import os
 import queue
-import re
 import secrets
 import shutil
 import subprocess
@@ -26,14 +25,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from pipeline.common import LANGS, UserError
-from pipeline.download import normalize_url
+from pipeline.download import parse_url
 from pipeline.render import POSITIONS
 
 ROOT = Path(__file__).resolve().parent
 JOBS_DIR = Path(os.environ.get("JOBS_DIR", "/tmp/ig-subtitle-jobs"))
 RETENTION_HOURS = float(os.environ.get("RETENTION_HOURS", "24"))
 MAX_WAITING = int(os.environ.get("MAX_WAITING", "10"))
-STAGE_TIMEOUT = int(os.environ.get("STAGE_TIMEOUT_SECONDS", "1500"))
+STAGE_TIMEOUT = int(os.environ.get("STAGE_TIMEOUT_SECONDS", "2400"))
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 STAGES = ("download", "transcribe", "translate", "render")
 SOURCE_LANGS = {"auto", "zh", "en", "ja", "ko"}
@@ -60,6 +59,7 @@ def pick_model() -> str:
 class Job:
     id: str
     url: str
+    site: str  # ig | yt
     code: str
     options: dict
     state: str = "queued"  # queued | running | done | failed
@@ -171,6 +171,7 @@ def describe(job: Job) -> dict:
         "queue_position": queue_position(job),
         "error": job.error,
         "result": job.result,
+        "site": job.site,
         "code": job.code,
         "target_lang": job.options["target_lang"],
         "created_at": job.created_at,
@@ -197,7 +198,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="IG 字幕翻譯", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="影片字幕翻譯", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.get("/api/health")
@@ -219,7 +220,7 @@ def create_job(body: JobRequest, x_app_password: str = Header(default="")) -> di
     if APP_PASSWORD and not hmac.compare_digest(x_app_password.encode(), APP_PASSWORD.encode()):
         raise HTTPException(401, "通行碼不正確。")
     try:
-        url = normalize_url(body.url)
+        target = parse_url(body.url)
     except UserError as e:
         raise HTTPException(400, str(e)) from e
     if body.target_lang not in LANGS:
@@ -227,15 +228,7 @@ def create_job(body: JobRequest, x_app_password: str = Header(default="")) -> di
     if body.source_lang not in SOURCE_LANGS or body.style not in ("outline", "box") or body.position not in POSITIONS:
         raise HTTPException(400, "設定值不正確。")
 
-    parts = [p for p in url.split("instagram.com/", 1)[1].split("/") if p]
-    marker = next((i for i, p in enumerate(parts) if p in ("reel", "reels", "p", "tv")), -1)
-    code = parts[marker + 1] if 0 <= marker < len(parts) - 1 else parts[-1]
-    job = Job(
-        id=secrets.token_urlsafe(12),
-        url=url,
-        code=re.sub(r"[^A-Za-z0-9_-]", "", code)[:40] or "video",
-        options=body.model_dump(exclude={"url"}),
-    )
+    job = Job(id=secrets.token_urlsafe(12), options=body.model_dump(exclude={"url"}), **target)
     with lock:
         if sum(1 for j in jobs.values() if j.state == "queued") >= MAX_WAITING:
             raise HTTPException(429, "目前排隊的影片太多，請過幾分鐘再試。")
