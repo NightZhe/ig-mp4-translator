@@ -83,7 +83,7 @@ def google_request(text: str, target: str) -> str:
     query = urllib.parse.urlencode({"client": "gtx", "sl": "auto", "tl": target, "dt": "t", "q": text})
     url = "https://translate.googleapis.com/translate_a/single?" + query
     last = None
-    for attempt in range(4):
+    for delay in (2, 5, 15, 30, 0):  # 被限流通常幾十秒內會解除，等久一點再放棄
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=20) as r:
@@ -91,8 +91,9 @@ def google_request(text: str, target: str) -> str:
             return "".join(part[0] for part in data[0] if part and part[0])
         except Exception as e:  # 429 或暫時性網路錯誤：退避後重試
             last = e
-            time.sleep(2 * (attempt + 1))
-    raise UserError(f"翻譯服務暫時無法使用，請稍後再試。（{type(last).__name__}）")
+            print(f"google translate: {type(e).__name__} {getattr(e, 'code', '')} {str(e)[:120]}", flush=True)
+            time.sleep(delay)
+    raise UserError(f"翻譯服務暫時無法使用，請稍後再試。（{type(last).__name__} {getattr(last, 'code', '')}）".replace(" ）", "）"))
 
 
 def translate_google(texts: list[str], target: str) -> list[str]:
