@@ -31,8 +31,9 @@ def explain(err: Exception) -> str:
     low = msg.lower()
     if any(k in low for k in ("login required", "rate-limit", "rate limit", "not available", "cookies", "empty media response")):
         return (
-            "Instagram 拒絕了這次下載（要求登入或暫時限流）。請確認影片是公開的，稍後再試；"
-            "如果一直失敗，請管理者在主機的環境變數設定 IG_COOKIES（見 README）。"
+            "Instagram 沒有給出這支影片：可能是連結有誤、影片不是公開的，或 Instagram 暫時要求登入。"
+            "請先確認連結在沒登入的瀏覽器也打得開，再試一次；"
+            "如果公開影片也一直失敗，請管理者在主機的環境變數設定 IG_COOKIES（見 README）。"
         )
     if "private" in low:
         return "這支影片是私人帳號的內容，無法下載。"
