@@ -1,0 +1,16 @@
+{
+  "job_id": "selftest",
+  "status": "ok",
+  "error": null,
+  "source": {},
+  "source_language": "en",
+  "target_language": "ko",
+  "engine": "google",
+  "cue_count": 4,
+  "files": {
+    "video": "output.mp4",
+    "srt": "subtitles.ko.srt",
+    "original_srt": "subtitles.original.srt"
+  },
+  "finished_at": "2026-12-12T15:33:14+00:00"
+}

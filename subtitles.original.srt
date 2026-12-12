@@ -1,0 +1,15 @@
+1
+00:00:00,000 --> 00:00:01,190
+Hello everyone.
+
+2
+00:00:01,300 --> 00:00:05,170
+Today I want to show you my favorite coffee shop.
+
+3
+00:00:05,220 --> 00:00:09,250
+The latte here is really good, and it is not expensive.
+
+4
+00:00:09,560 --> 00:00:11,490
+See you in the next video.
