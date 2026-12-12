@@ -7,6 +7,7 @@ import subprocess
 
 from .common import LANGS, WORK, UserError, read_json, text_width
 
+LONG_SECONDS = int(os.environ.get("LONG_VIDEO_SECONDS", "1200"))
 POSITIONS = ("lowest", "bottom", "middle", "top")
 
 
@@ -128,11 +129,11 @@ def build_srt(cues, key: str) -> str:
     return "\n".join(blocks)
 
 
-def encode(src, dst, crf: int, audio_codec) -> None:
+def encode(src, dst, crf: int, audio_codec, shrink: bool = False) -> None:
     audio = ["-c:a", "copy"] if audio_codec == "aac" else ["-c:a", "aac", "-b:a", "160k"] if audio_codec else ["-an"]
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error", "-i", src,
-        "-vf", "ass=subs.ass,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-vf", ("scale=if(gt(iw\\,ih)\\,-2\\,720):if(gt(iw\\,ih)\\,720\\,-2)," if shrink else "") + "ass=subs.ass,scale=trunc(iw/2)*2:trunc(ih/2)*2",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
         *audio, "-movflags", "+faststart", dst,
     ]
@@ -157,5 +158,7 @@ def main() -> None:
 
     out = WORK / "output.mp4"
     crf = 20 if info["duration"] <= 300 else 23  # 長影片壓縮多一點，檔案才不會太大
-    encode("source.mp4", "output.mp4", crf, info["audio_codec"])
+    # 超過 20 分鐘的影片縮到 720p 再燒字幕：編碼時間和檔案大小都少一半以上
+    shrink = info["duration"] > LONG_SECONDS and min(info["width"], info["height"]) > 720
+    encode("source.mp4", "output.mp4", crf, info["audio_codec"], shrink)
     print(f"rendered {out} ({out.stat().st_size / 1e6:.1f} MB, {info['width']}x{info['height']})")

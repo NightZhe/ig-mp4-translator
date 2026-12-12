@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from .common import WORK, UserError, write_json
 
-MAX_SECONDS = int(os.environ.get("MAX_VIDEO_SECONDS", "1800"))
+MAX_SECONDS = int(os.environ.get("MAX_VIDEO_SECONDS", "3600"))
 IG_HOSTS = {"instagram.com", "www.instagram.com", "m.instagram.com", "instagr.am"}
 YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
