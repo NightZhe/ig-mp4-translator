@@ -141,7 +141,7 @@ def main() -> None:
             except UserError:
                 raise
             except Exception as e:
-                print(f"::warning::Claude 翻譯失敗，改用 Google 翻譯：{type(e).__name__}: {e}")
+                print(f"Claude 翻譯失敗，改用 Google 翻譯：{type(e).__name__}: {e}")
         if translations is None:
             translations = translate_google(texts, target)
 

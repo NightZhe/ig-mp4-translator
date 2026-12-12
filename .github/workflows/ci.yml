@@ -1,0 +1,80 @@
+name: ci
+# 用和 Railway 相同的 Dockerfile 建映像檔，在容器裡實際跑一次 語音辨識 → 翻譯 → 燒字幕，並確認網站服務能啟動。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: unit tests
+        run: |
+          pip install -q -r requirements.txt httpx
+          python -m unittest discover -s tests -v
+
+      - name: build image
+        run: docker build -t igsub .
+
+      - name: model cache
+        uses: actions/cache@v5
+        with:
+          path: hf-cache
+          key: whisper-large-v3-turbo
+
+      - name: pipeline in container
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends espeak-ng
+          mkdir -p work hf-cache
+          espeak-ng -v en-us -s 135 -w work/speech.wav \
+            "Hello everyone. Today I want to show you my favorite coffee shop. The latte here is really good, and it is not expensive. See you in the next video."
+          docker run --rm -v "$PWD/work:/work" -v "$PWD/hf-cache:/root/.cache/huggingface" \
+            -e WORK_DIR=/work -e TARGET_LANG=ko igsub sh -ec '
+              ffmpeg -loglevel error -f lavfi -i "testsrc2=s=720x1280:r=30" -i /work/speech.wav \
+                -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest /work/source.mp4
+              python -m pipeline transcribe
+              python -m pipeline translate
+              python -m pipeline render
+              chmod -R a+rwX /work /root/.cache/huggingface'
+          cat work/subtitles.original.srt work/subtitles.ko.srt
+          python - <<'PY'
+          import json, os, re
+          data = json.load(open("work/translated.json", encoding="utf-8"))
+          assert data["language"] == "en", data["language"]
+          assert re.search(r"[가-힣]", open("work/subtitles.ko.srt", encoding="utf-8").read()), "譯文裡沒有韓文"
+          assert os.path.getsize("work/output.mp4") > 100_000
+          PY
+
+      - name: server in container
+        run: |
+          docker run -d --name app -p 8000:8000 -e PORT=8000 igsub
+          for i in $(seq 1 30); do curl -fs localhost:8000/api/health && break || sleep 1; done
+          curl -fs localhost:8000/ | grep -q "IG 字幕翻譯"
+          curl -fs localhost:8000/api/config
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/api/jobs -H 'Content-Type: application/json' -d '{"url":"https://example.com/x"}')" = 400
+          docker logs app
+
+      # 參考用：看 Instagram 對雲端主機的下載請求怎麼回應。結果不影響 CI 成敗。
+      - name: instagram reachability (informational)
+        continue-on-error: true
+        run: |
+          id=$(curl -fs -X POST localhost:8000/api/jobs -H 'Content-Type: application/json' \
+            -d '{"url":"https://www.instagram.com/reel/C0000000000/"}' | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          for i in $(seq 1 40); do
+            state=$(curl -fs "localhost:8000/api/jobs/$id" | python -c 'import json,sys; j=json.load(sys.stdin); print(j["state"], "|", j["error"])')
+            case "$state" in done*|failed*) break;; esac
+            sleep 3
+          done
+          echo "$state"
+          docker logs app 2>&1 | tail -20

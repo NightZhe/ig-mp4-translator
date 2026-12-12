@@ -129,7 +129,7 @@ video { width: 100%; max-height: 70vh; border-radius: 10px; background: #000; di
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .actions .primary { margin-top: 0; flex: 1 1 100%; }
 .actions .ghost { flex: 1 1 0; white-space: nowrap; }
-.job-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; gap: 12px; }
+.job-foot { display: flex; justify-content: flex-end; align-items: center; margin-top: 16px; gap: 12px; }
 .job-foot:not(:has(> :not([hidden]))) { display: none; }
 
 #history h2 { font-size: 14px; color: var(--muted); font-weight: 600; margin: 24px 2px 8px; }

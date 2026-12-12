@@ -9,7 +9,7 @@ from pathlib import Path
 
 WORK = Path(os.environ.get("WORK_DIR", "work"))
 
-# 前端下拉選單與這裡要一致（docs/app.js 的 TARGET_LANGS）
+# 前端的字幕語言選單由 /api/config 從這裡帶出
 LANGS = {
     "ko": {"name": "Korean", "label": "韓文", "font": "Noto Sans CJK KR"},
     "ja": {"name": "Japanese", "label": "日文", "font": "Noto Sans CJK JP"},
@@ -32,9 +32,9 @@ def write_json(name: str, data) -> None:
 
 
 def fail(stage: str, message: str) -> None:
-    """記下錯誤（publish 步驟會放進 meta.json 給前端），然後讓這個步驟失敗。"""
+    """記下錯誤（server.py 會讀出來顯示給使用者），然後讓這個步驟失敗。"""
     write_json("error.json", {"stage": stage, "message": message})
-    print(f"::error title={stage}::{message}", file=sys.stderr)
+    print(f"[{stage}] failed: {message}", file=sys.stderr)
     sys.exit(1)
 
 
@@ -43,7 +43,7 @@ def run_stage(stage: str, fn) -> None:
         fn()
     except UserError as e:
         fail(stage, str(e))
-    except Exception as e:  # 非預期錯誤：訊息留給前端，完整 traceback 留在 Actions log
+    except Exception as e:  # 非預期錯誤：訊息留給前端，完整 traceback 留在服務記錄
         import traceback
 
         traceback.print_exc()

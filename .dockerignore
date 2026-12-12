@@ -1,0 +1,7 @@
+.git
+.github
+tests
+work
+out
+**/__pycache__
+*.md
