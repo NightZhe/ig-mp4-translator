@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pipeline.common import UserError, text_width
-from pipeline.download import explain, normalize_url, parse_url
+from pipeline.download import blocked, cookie_text, explain, normalize_url, parse_url
 from pipeline.render import ass_time, build_ass, build_srt, srt_time, wrap
 from pipeline.transcribe import MAX_WIDTH, build_cues
 
@@ -63,6 +63,20 @@ class UrlTest(unittest.TestCase):
         ):
             self.assertIn("YT_COOKIES", explain("yt", Exception(msg)), msg)
         self.assertNotIn("COOKIES", explain("yt", Exception("ERROR: [youtube] abc: Private video. Sign in if you've been granted access")))
+
+
+    def test_only_ip_refusals_trigger_the_fallback_clients(self):
+        self.assertTrue(blocked(Exception("Sign in to confirm you’re not a bot")))
+        self.assertTrue(blocked(Exception("Video unavailable. This content isn’t available.")))
+        self.assertFalse(blocked(Exception("Private video. Sign in if you've been granted access")))
+        self.assertFalse(blocked(Exception("This video has been removed by the uploader")))
+
+    def test_cookies_pasted_into_a_web_form_are_repaired(self):
+        good = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1800000000\tSID\tabc=def\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN\tx y\n"
+        self.assertEqual(cookie_text(good), good)
+        self.assertEqual(cookie_text(good.replace("\t", "    ")), good)  # Tab 被換成空白
+        self.assertEqual(cookie_text(good.strip().replace("\n", "\\n").replace("\t", "\\t")), good)  # 換行變成字面的 \n
+        self.assertEqual(cookie_text("# comment\n\n.youtube.com\tTRUE\t/\tFALSE\t0\tEMPTY\n").splitlines()[1].count("\t"), 6)
 
 
 class CueTest(unittest.TestCase):

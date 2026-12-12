@@ -91,6 +91,37 @@ def explain(site: str, err: Exception) -> str:
     return f"下載失敗：{msg[:300]}"
 
 
+# YouTube 用預設方式被擋時，改用其他播放端再試一次（不同播放端被擋的程度不一樣）
+YT_FALLBACK_CLIENTS = ["android_vr", "ios", "web_embedded", "mweb"]
+
+
+def blocked(err: Exception) -> bool:
+    """YouTube 因為主機 IP 而拒絕（不是影片本身的問題）。"""
+    low = str(err).lower()
+    return any(k in low for k in ("sign in to confirm", "not a bot", "content isn't available", "content isn’t available"))
+
+
+def cookie_text(raw: str) -> str:
+    """把貼進環境變數的 cookies.txt 整理回 yt-dlp 讀得懂的格式。
+
+    貼進網頁表單時，換行可能變成字面的 \\n、欄位間的 Tab 可能變成空白，這裡一併修正。
+    """
+    raw = raw.strip()
+    if "\n" not in raw and "\\n" in raw:
+        raw = raw.replace("\\r", "").replace("\\n", "\n").replace("\\t", "\t")
+    lines = ["# Netscape HTTP Cookie File"]
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
+            continue
+        fields = line.split(None, 6)
+        if len(fields) == 6:
+            fields.append("")  # 值是空的 cookie
+        if len(fields) == 7:
+            lines.append("\t".join(fields))
+    return "\n".join(lines) + "\n"
+
+
 def options(site: str) -> dict:
     opts = {
         "merge_output_format": "mp4",
@@ -117,12 +148,12 @@ def main() -> None:
     cookies = os.environ.get("YT_COOKIES" if site == "yt" else "IG_COOKIES", "").strip()
     cookie_file = None
     if cookies:
-        cookie_file = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
-        cookie_file.write(cookies + "\n")
+        cookie_file = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
+        cookie_file.write(cookie_text(cookies))
         cookie_file.close()
         opts["cookiefile"] = cookie_file.name
 
-    try:
+    def fetch(opts: dict) -> dict:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
             if info.get("_type") == "playlist":
@@ -136,13 +167,23 @@ def main() -> None:
             if duration > MAX_SECONDS:
                 raise UserError(f"影片長度約 {round(duration / 60)} 分鐘，超過上限 {MAX_SECONDS // 60} 分鐘。")
             ydl.process_ie_result(info, download=True)
-    except UserError:
-        raise
+            return info
+
+    try:
+        try:
+            info = fetch(opts)
+        except yt_dlp.utils.DownloadError as e:
+            if site != "yt" or not blocked(e):
+                raise
+            print(f"default clients refused ({str(e)[:120]}); retrying with {YT_FALLBACK_CLIENTS}", flush=True)
+            info = fetch(opts | {"extractor_args": {"youtube": {"player_client": YT_FALLBACK_CLIENTS}}})
+            print("fallback clients worked", flush=True)
     except yt_dlp.utils.DownloadError as e:
         raise UserError(explain(site, e)) from e
     finally:
         if cookie_file:
             os.unlink(cookie_file.name)
+    duration = info.get("duration") or 0
 
     src = WORK / "source.mp4"
     if not src.exists():

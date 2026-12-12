@@ -39,6 +39,18 @@ render      ffmpeg 把字幕燒進影片
 | `MAX_VIDEO_SECONDS` | 影片長度上限（秒），預設 `1800`（30 分鐘）。 |
 | `RETENTION_HOURS` | 成品保留時數，預設 `24`。 |
 
+### YouTube 下載被擋時：設定 `YT_COOKIES`
+
+YouTube 常把雲端主機當成機器人，回「Sign in to confirm you’re not a bot」。服務會先自動換其他方式重試一次，還是不行就要提供一組已登入的 cookies。只有管理者要做一次，使用的人不需要做任何事。
+
+1. 準備一個**不重要的 Google 小帳號**（這樣用有被 YouTube 停權的風險，不要用主帳號）。
+2. 在電腦的 Chrome 安裝擴充功能「Get cookies.txt LOCALLY」，並在擴充功能設定裡允許它在無痕模式執行。
+3. 開一個**無痕視窗**，登入 YouTube，然後在同一個分頁打開 `https://www.youtube.com/robots.txt`。
+4. 點擴充功能 → **Export**，存下 `cookies.txt`。接著**直接關掉無痕視窗**（不要登出；之後也不要再用瀏覽器開這個登入階段，否則 cookies 會被換掉而失效）。
+5. 用記事本打開 `cookies.txt`，全選複製。到 Railway 這個服務的 **Variables → New Variable**，名稱填 `YT_COOKIES`，值貼上整份內容，儲存後 Railway 會自動重新部署。
+
+cookies 過一段時間會失效，到時候錯誤訊息會再出現，重做一次 3–5 即可。
+
 ## 限制
 
 - 支援公開的 Instagram 影片（Reel／影片貼文）和 YouTube 影片（一般影片、Shorts、直播存檔），長度上限 30 分鐘。IG 多支影片的貼文只處理第一支；YouTube 播放清單連結只處理連結指到的那一支。
