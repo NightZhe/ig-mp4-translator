@@ -7,7 +7,8 @@ import subprocess
 
 from .common import LANGS, WORK, UserError, read_json, text_width
 
-MAX_BYTES = 95 * 1024 * 1024  # GitHub 單檔上限 100 MB，留一點餘裕
+MAX_BYTES = 95 * 1024 * 1024  # 成品大小上限
+POSITIONS = ("lowest", "bottom", "middle", "top")
 
 
 def probe(path) -> dict:
@@ -71,7 +72,7 @@ def clean(text: str) -> str:
     return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ").strip()
 
 
-def build_ass(cues, width, height, target, *, bilingual=False, style="outline", position="bottom") -> str:
+def build_ass(cues, width, height, target, *, bilingual=False, style="outline", position="lowest") -> str:
     # libass 的 Fontsize 是整行高度；Noto Sans CJK 的行高約為字寬的 1.45 倍
     em = min(width, height) * 0.05
     em_small = em * 0.66
@@ -80,8 +81,9 @@ def build_ass(cues, width, height, target, *, bilingual=False, style="outline", 
     max_units = int(usable / (em / 2))
     max_units_small = int(usable / (em_small / 2))
     vertical = height > width
-    margin_v = round(height * {"bottom": 0.13 if vertical else 0.07, "middle": 0, "top": 0.1}[position])
-    alignment = {"bottom": 2, "middle": 5, "top": 8}[position]
+    # lowest：貼近畫面底部，排在影片原本燒好的字幕（通常在底部往上 13–17%）下面，不蓋住它
+    margin_v = round(height * {"lowest": 0.03, "bottom": 0.13 if vertical else 0.07, "middle": 0, "top": 0.1}[position])
+    alignment = {"lowest": 2, "bottom": 2, "middle": 5, "top": 8}[position]
     if style == "box":  # 半透明黑底
         border = f"3,{round(em * 0.22)},0"
         outline_colour = "&H78000000"
@@ -137,12 +139,12 @@ def main() -> None:
     cues, target = data["cues"], data["target"]
     info = probe(WORK / "source.mp4")
     style = os.environ.get("SUB_STYLE", "outline")
-    position = os.environ.get("SUB_POSITION", "bottom")
+    position = os.environ.get("SUB_POSITION", "lowest")
     ass = build_ass(
         cues, info["width"], info["height"], target,
         bilingual=os.environ.get("BILINGUAL", "false").lower() == "true",
         style=style if style in ("outline", "box") else "outline",
-        position=position if position in ("bottom", "middle", "top") else "bottom",
+        position=position if position in POSITIONS else "lowest",
     )
     (WORK / "subs.ass").write_text(ass, encoding="utf-8")
     (WORK / f"subtitles.{target}.srt").write_text(build_srt(cues, "translation"), encoding="utf-8")

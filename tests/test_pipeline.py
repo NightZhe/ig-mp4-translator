@@ -60,13 +60,23 @@ class RenderTest(unittest.TestCase):
         self.assertGreater(text_width(lines[-1]), 10)  # 最後一行不是孤字
         self.assertEqual(wrap("짧은 문장", 35), ["짧은 문장"])
 
+    def test_default_position_sits_below_burned_in_captions(self):
+        cues = [{"start": 0, "end": 2, "text": "原文", "translation": "번역"}]
+
+        def margin_v(**kw):
+            style = [l for l in build_ass(cues, 1080, 1920, "ko", **kw).splitlines() if l.startswith("Style:")][0]
+            return int(style.split(",")[21])
+
+        self.assertLess(margin_v(), 1920 * 0.05)  # 預設貼近底部
+        self.assertGreater(margin_v(position="bottom"), 1920 * 0.1)
+
     def test_timestamps(self):
         self.assertEqual(ass_time(3723.456), "1:02:03.46")
         self.assertEqual(srt_time(3723.456), "01:02:03,456")
 
     def test_ass_escapes_override_braces_and_adds_original_line(self):
         cues = [{"start": 0, "end": 2, "text": "原文 {\\an8}", "translation": "번역 {\\b1}"}]
-        ass = build_ass(cues, 1080, 1920, "ko", bilingual=True)
+        ass = build_ass(cues, 1080, 1920, "ko", bilingual=True, position="bottom")
         dialogue = [l for l in ass.splitlines() if l.startswith("Dialogue")][0]
         self.assertIn("번역 (b1)", dialogue)
         self.assertIn("原文 (an8)", dialogue)

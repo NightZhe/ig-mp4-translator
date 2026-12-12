@@ -27,6 +27,7 @@ from pydantic import BaseModel
 
 from pipeline.common import LANGS, UserError
 from pipeline.download import normalize_url
+from pipeline.render import POSITIONS
 
 ROOT = Path(__file__).resolve().parent
 JOBS_DIR = Path(os.environ.get("JOBS_DIR", "/tmp/ig-subtitle-jobs"))
@@ -184,7 +185,7 @@ class JobRequest(BaseModel):
     source_lang: str = "auto"
     bilingual: bool = False
     style: str = "outline"
-    position: str = "bottom"
+    position: str = "lowest"
 
 
 @asynccontextmanager
@@ -223,7 +224,7 @@ def create_job(body: JobRequest, x_app_password: str = Header(default="")) -> di
         raise HTTPException(400, str(e)) from e
     if body.target_lang not in LANGS:
         raise HTTPException(400, "不支援的字幕語言。")
-    if body.source_lang not in SOURCE_LANGS or body.style not in ("outline", "box") or body.position not in ("bottom", "middle", "top"):
+    if body.source_lang not in SOURCE_LANGS or body.style not in ("outline", "box") or body.position not in POSITIONS:
         raise HTTPException(400, "設定值不正確。")
 
     parts = [p for p in url.split("instagram.com/", 1)[1].split("/") if p]
