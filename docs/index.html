@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <title>IG 字幕翻譯</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e4572e'/%3E%3Crect x='6' y='18' width='20' height='3.5' rx='1.75' fill='%23fff'/%3E%3Crect x='10' y='23.5' width='12' height='3' rx='1.5' fill='%23fff' opacity='.7'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><i></i><i></i></span>
+      <h1>IG 字幕翻譯</h1>
+    </div>
+    <button id="open-settings" class="ghost" type="button" hidden>設定</button>
+  </header>
+
+  <main>
+    <!-- 第一次使用：輸入存取權杖 -->
+    <section id="setup" class="card" hidden>
+      <h2>先連上處理主機</h2>
+      <p class="muted">影片是在 GitHub Actions 上處理的，需要一組存取權杖才能送出工作。權杖只會存在你這台裝置的瀏覽器裡。</p>
+      <p class="muted">如果同事給了你邀請連結，直接開那個連結就會自動設定好。</p>
+      <form id="token-form">
+        <label for="token-input">存取權杖</label>
+        <input id="token-input" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" required>
+        <p id="token-error" class="error" role="alert" hidden></p>
+        <button class="primary" type="submit">連線</button>
+      </form>
+      <details class="help">
+        <summary>我是管理者，要怎麼產生權杖？</summary>
+        <ol>
+          <li>開啟 <a id="pat-link" target="_blank" rel="noopener">GitHub 的 Fine-grained token 建立頁</a>。</li>
+          <li>Repository access 選 <b>Only select repositories</b>，只勾 <code id="repo-name"></code>。</li>
+          <li>Permissions 設定 <b>Actions：Read and write</b>、<b>Contents：Read-only</b>。</li>
+          <li>產生後貼到上面的欄位；連線成功後可以在「設定」複製邀請連結給同事。</li>
+        </ol>
+      </details>
+    </section>
+
+    <!-- 送出新影片 -->
+    <section id="compose" class="card" hidden>
+      <form id="job-form" novalidate>
+        <label for="url-input">Instagram 影片連結</label>
+        <div class="url-row">
+          <input id="url-input" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+                 placeholder="https://www.instagram.com/reel/…" required>
+          <button id="paste" class="ghost" type="button">貼上</button>
+        </div>
+        <p id="url-error" class="error" role="alert" hidden></p>
+
+        <label for="lang-select">字幕語言</label>
+        <select id="lang-select"></select>
+
+        <details class="options">
+          <summary>進階設定</summary>
+          <label for="source-select">影片裡說的語言</label>
+          <select id="source-select">
+            <option value="auto">自動偵測</option>
+            <option value="zh">中文</option>
+            <option value="en">英文</option>
+            <option value="ja">日文</option>
+            <option value="ko">韓文</option>
+          </select>
+          <label for="position-select">字幕位置</label>
+          <select id="position-select">
+            <option value="bottom">下方</option>
+            <option value="middle">中間</option>
+            <option value="top">上方</option>
+          </select>
+          <label for="style-select">字幕樣式</label>
+          <select id="style-select">
+            <option value="outline">白字黑邊</option>
+            <option value="box">半透明黑底</option>
+          </select>
+          <label class="check"><input id="bilingual" type="checkbox"> 同時顯示原文（小字）</label>
+        </details>
+
+        <button id="submit" class="primary" type="submit">產生字幕影片</button>
+        <p class="hint">一支一分鐘的影片大約需要 3–5 分鐘，送出後可以關掉頁面，回來再看結果。</p>
+      </form>
+    </section>
+
+    <!-- 進度與結果 -->
+    <section id="job" class="card" hidden aria-live="polite">
+      <div class="job-head">
+        <div>
+          <h2 id="job-title"></h2>
+          <p id="job-sub" class="muted"></p>
+        </div>
+        <span id="job-clock" class="clock"></span>
+      </div>
+      <ol id="stages" class="stages"></ol>
+      <p id="job-error" class="error" role="alert" hidden></p>
+
+      <div id="result" hidden>
+        <video id="video" controls playsinline preload="metadata"></video>
+        <div class="actions">
+          <a id="download-video" class="primary button">下載影片</a>
+          <button id="share-video" class="ghost" type="button" hidden>分享／存到相簿</button>
+          <a id="download-srt" class="ghost button">字幕檔 (.srt)</a>
+        </div>
+        <p id="result-note" class="hint"></p>
+      </div>
+
+      <div class="job-foot">
+        <a id="run-link" class="muted small" target="_blank" rel="noopener" hidden>查看處理記錄</a>
+        <button id="new-job" class="ghost" type="button" hidden>再做一支</button>
+      </div>
+    </section>
+
+    <section id="history" hidden>
+      <h2>最近的影片</h2>
+      <ul id="history-list"></ul>
+    </section>
+  </main>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h2>設定</h2>
+      <p class="muted">已連線到 <code id="settings-repo"></code></p>
+      <button id="copy-invite" class="primary" type="button">複製給同事的邀請連結</button>
+      <p class="hint">邀請連結裡包含存取權杖，拿到的人就能送出工作，請只傳給同事。</p>
+      <button id="forget-token" class="danger" type="button">從這台裝置移除權杖</button>
+      <button class="ghost" value="close">關閉</button>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status" hidden></div>
+
+  <script src="config.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

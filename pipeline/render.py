@@ -1,0 +1,158 @@
+"""步驟 4：產生 ASS / SRT 字幕，用 ffmpeg 把字幕燒進影片，存成 work/output.mp4。"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+
+from .common import LANGS, WORK, UserError, read_json, text_width
+
+MAX_BYTES = 95 * 1024 * 1024  # GitHub 單檔上限 100 MB，留一點餘裕
+
+
+def probe(path) -> dict:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(path)],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    streams = json.loads(out)["streams"]
+    video = next((s for s in streams if s["codec_type"] == "video"), None)
+    if not video:
+        raise UserError("下載到的檔案裡沒有影像。")
+    audio = next((s for s in streams if s["codec_type"] == "audio"), None)
+    w, h = int(video["width"]), int(video["height"])
+    rotation = 0
+    for side in video.get("side_data_list", []):
+        rotation = int(side.get("rotation", rotation) or 0)
+    if abs(rotation) in (90, 270):  # ffmpeg 會自動轉正，字幕要用轉正後的尺寸排版
+        w, h = h, w
+    return {"width": w, "height": h, "audio_codec": audio["codec_name"] if audio else None}
+
+
+def wrap(text: str, max_units: int) -> list[str]:
+    """依螢幕寬度斷行並盡量讓各行等長。有空白就在空白斷，沒有（中日文）就逐字斷。"""
+    text = " ".join(text.split())
+    total = text_width(text)
+    if total <= max_units:
+        return [text]
+    tokens = text.split(" ") if " " in text else list(text)
+    joiner = " " if " " in text else ""
+    n_lines = -(-total // max_units)
+    while True:
+        target = total / n_lines
+        lines, current = [], ""
+        for token in tokens:
+            candidate = current + joiner + token if current else token
+            # 加上這個詞會離理想行寬更遠就換行；最後一行不再換，除非真的放不下
+            farther = abs(text_width(candidate) - target) > abs(text_width(current) - target)
+            if current and (text_width(candidate) > max_units or (farther and len(lines) < n_lines - 1)):
+                lines.append(current)
+                current = token
+            else:
+                current = candidate
+        lines.append(current)
+        # 詞的邊界湊不滿行寬時會多擠出一行孤字，改用多一行重排
+        if len(lines) <= n_lines or n_lines >= len(tokens):
+            return lines
+        n_lines += 1
+
+
+def ass_time(t: float) -> str:
+    cs = max(0, round(t * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def srt_time(t: float) -> str:
+    ms = max(0, round(t * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def clean(text: str) -> str:
+    return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ").strip()
+
+
+def build_ass(cues, width, height, target, *, bilingual=False, style="outline", position="bottom") -> str:
+    # libass 的 Fontsize 是整行高度；Noto Sans CJK 的行高約為字寬的 1.45 倍
+    em = min(width, height) * 0.05
+    em_small = em * 0.66
+    size, small = round(em * 1.45), round(em_small * 1.45)
+    usable = width * 0.88
+    max_units = int(usable / (em / 2))
+    max_units_small = int(usable / (em_small / 2))
+    vertical = height > width
+    margin_v = round(height * {"bottom": 0.13 if vertical else 0.07, "middle": 0, "top": 0.1}[position])
+    alignment = {"bottom": 2, "middle": 5, "top": 8}[position]
+    if style == "box":  # 半透明黑底
+        border = f"3,{round(em * 0.22)},0"
+        outline_colour = "&H78000000"
+    else:  # 白字黑邊
+        border = f"1,{max(2, round(em * 0.09))},{max(1, round(em * 0.04))}"
+        outline_colour = "&H00000000"
+    font = LANGS[target]["font"]
+    header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {width}
+PlayResY: {height}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,{font},{size},&H00FFFFFF,&H00FFFFFF,{outline_colour},&H96000000,1,0,0,0,100,100,0,0,{border},{alignment},{round(width * 0.06)},{round(width * 0.06)},{margin_v},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    lines = []
+    for cue in cues:
+        text = "\\N".join(wrap(clean(cue["translation"]), max_units))
+        if bilingual and cue["text"].strip() != cue["translation"].strip():
+            original = "\\N".join(wrap(clean(cue["text"]), max_units_small))
+            text += f"\\N{{\\fs{small}\\fnNoto Sans CJK TC\\b0\\1c&HD8F4FF&}}{original}"
+        lines.append(f"Dialogue: 0,{ass_time(cue['start'])},{ass_time(cue['end'])},Default,,0,0,0,,{text}")
+    return header + "\n".join(lines) + "\n"
+
+
+def build_srt(cues, key: str) -> str:
+    blocks = [
+        f"{i}\n{srt_time(c['start'])} --> {srt_time(c['end'])}\n{c[key].strip()}\n"
+        for i, c in enumerate(cues, 1)
+    ]
+    return "\n".join(blocks)
+
+
+def encode(src, dst, crf: int, audio_codec) -> None:
+    audio = ["-c:a", "copy"] if audio_codec == "aac" else ["-c:a", "aac", "-b:a", "160k"] if audio_codec else ["-an"]
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error", "-i", src,
+        "-vf", "ass=subs.ass,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+        *audio, "-movflags", "+faststart", dst,
+    ]
+    subprocess.run(cmd, check=True, cwd=WORK)  # 在 work/ 裡執行，濾鏡的字幕路徑就不必跳脫
+
+
+def main() -> None:
+    data = read_json("translated.json")
+    cues, target = data["cues"], data["target"]
+    info = probe(WORK / "source.mp4")
+    style = os.environ.get("SUB_STYLE", "outline")
+    position = os.environ.get("SUB_POSITION", "bottom")
+    ass = build_ass(
+        cues, info["width"], info["height"], target,
+        bilingual=os.environ.get("BILINGUAL", "false").lower() == "true",
+        style=style if style in ("outline", "box") else "outline",
+        position=position if position in ("bottom", "middle", "top") else "bottom",
+    )
+    (WORK / "subs.ass").write_text(ass, encoding="utf-8")
+    (WORK / f"subtitles.{target}.srt").write_text(build_srt(cues, "translation"), encoding="utf-8")
+    (WORK / "subtitles.original.srt").write_text(build_srt(cues, "text"), encoding="utf-8")
+
+    out = WORK / "output.mp4"
+    for crf in (20, 27, 33):
+        encode("source.mp4", "output.mp4", crf, info["audio_codec"])
+        if out.stat().st_size <= MAX_BYTES:
+            break
+    else:
+        raise UserError("輸出的影片超過 95 MB，無法提供下載，請改用較短的影片。")
+    print(f"rendered {out} ({out.stat().st_size / 1e6:.1f} MB, {info['width']}x{info['height']})")

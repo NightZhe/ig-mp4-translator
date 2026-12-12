@@ -1,0 +1,151 @@
+"""步驟 3：把字幕翻成目標語言，存成 work/translated.json。
+
+有設定 ANTHROPIC_API_KEY 就用 Claude（看得到整支影片的上下文，口語比較自然）；
+沒設定或呼叫失敗時退回免金鑰的 Google 翻譯端點，逐句翻。
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.parse
+import urllib.request
+
+from .common import LANGS, UserError, read_json, write_json
+
+CLAUDE_MODEL = "claude-opus-5-5"
+CHUNK = 200
+GOOGLE_BATCH_CHARS = 1200
+
+SYSTEM = """You translate subtitles for short social-media videos (Instagram Reels).
+
+You receive a JSON array of subtitle cues in the order they are spoken. Each cue has an id and \
+the text recognised by speech-to-text, so it may contain recognition mistakes, and one spoken \
+sentence is often split across several consecutive cues.
+
+Translate every cue into {target}. The result is burned onto the video and read at speaking \
+pace, so write the way a native speaker would caption this video: natural, colloquial and \
+concise, matching the speaker's tone. Read the whole list first so you can use context to fix \
+obvious recognition mistakes and keep names and terms consistent.
+
+Return exactly one translation per cue, with the same ids. Never merge, drop or reorder cues: \
+each translation is shown during its own cue's time span, so when a sentence spans several \
+cues, spread its translation across them in the order the content is spoken. Keep brand names, \
+product names and @handles as they are. Return only the translated text for each cue, without \
+notes or the original text."""
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "translations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}, "text": {"type": "string"}},
+                "required": ["id", "text"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["translations"],
+    "additionalProperties": False,
+}
+
+
+def translate_claude(texts: list[str], target: str) -> list[str | None]:
+    """回傳與 texts 等長的清單；模型漏掉的句子是 None，由呼叫端補翻。"""
+    import anthropic
+
+    client = anthropic.Anthropic()
+    out: list[str | None] = [None] * len(texts)
+    for offset in range(0, len(texts), CHUNK):
+        cues = [{"id": offset + i, "text": t} for i, t in enumerate(texts[offset : offset + CHUNK])]
+        # Opus 5.5 的安全分類器偶爾會誤擋；fallbacks 讓 API 自動改用備援模型重跑同一個請求
+        response = client.beta.messages.create(
+            model=CLAUDE_MODEL,
+            max_tokens=16000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            system=SYSTEM.format(target=LANGS[target]["name"]),
+            messages=[{"role": "user", "content": json.dumps(cues, ensure_ascii=False)}],
+            output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
+        )
+        if response.stop_reason in ("refusal", "max_tokens"):
+            raise RuntimeError(f"Claude stopped early: {response.stop_reason}")
+        text = next(b.text for b in response.content if b.type == "text")
+        for item in json.loads(text)["translations"]:
+            if 0 <= item["id"] < len(out) and item["text"].strip():
+                out[item["id"]] = item["text"].strip()
+    return out
+
+
+def google_request(text: str, target: str) -> str:
+    query = urllib.parse.urlencode({"client": "gtx", "sl": "auto", "tl": target, "dt": "t", "q": text})
+    url = "https://translate.googleapis.com/translate_a/single?" + query
+    last = None
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            return "".join(part[0] for part in data[0] if part and part[0])
+        except Exception as e:  # 429 或暫時性網路錯誤：退避後重試
+            last = e
+            time.sleep(2 * (attempt + 1))
+    raise UserError(f"翻譯服務暫時無法使用，請稍後再試。（{type(last).__name__}）")
+
+
+def translate_google(texts: list[str], target: str) -> list[str]:
+    """多句用換行串成一個請求（請求太多會被限流）；回來的行數對不上時才逐句重翻。"""
+    out: list[str] = []
+    batch: list[str] = []
+
+    def flush() -> None:
+        if not batch:
+            return
+        lines = [l.strip() for l in google_request("\n".join(batch), target).split("\n")]
+        if len(lines) != len(batch) or not all(lines):
+            lines = [google_request(t, target).strip() for t in batch]
+        out.extend(lines)
+        batch.clear()
+
+    for text in texts:
+        text = " ".join(text.split())
+        if batch and sum(len(t) + 1 for t in batch) + len(text) > GOOGLE_BATCH_CHARS:
+            flush()
+        batch.append(text)
+    flush()
+    return out
+
+
+def main() -> None:
+    target = os.environ.get("TARGET_LANG", "ko")
+    if target not in LANGS:
+        raise UserError(f"不支援的字幕語言：{target}")
+    data = read_json("segments.json")
+    cues = data["cues"]
+    texts = [c["text"] for c in cues]
+    source = data.get("language", "")
+
+    if source == target.split("-")[0] and target != "zh-TW":
+        translations, engine = texts, "none"  # 原文就是目標語言，直接上字幕
+    else:
+        translations, engine = None, "google"
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            try:
+                partial = translate_claude(texts, target)
+                missing = [i for i, t in enumerate(partial) if t is None]
+                for i, t in zip(missing, translate_google([texts[i] for i in missing], target)):
+                    partial[i] = t
+                translations, engine = partial, "claude"
+            except UserError:
+                raise
+            except Exception as e:
+                print(f"::warning::Claude 翻譯失敗，改用 Google 翻譯：{type(e).__name__}: {e}")
+        if translations is None:
+            translations = translate_google(texts, target)
+
+    for cue, t in zip(cues, translations):
+        cue["translation"] = t or cue["text"]
+    write_json("translated.json", {**data, "target": target, "engine": engine, "cues": cues})
+    print(f"translated {len(cues)} cues via {engine}")

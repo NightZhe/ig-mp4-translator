@@ -1,0 +1,121 @@
+name: subtitle
+# 前端用 job_id 在 run 清單裡找到自己觸發的那一次執行
+run-name: "字幕 ${{ inputs.job_id }} · ${{ inputs.target_lang }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Instagram 影片連結
+        required: true
+        type: string
+      job_id:
+        description: 工作代碼（前端產生，格式 yyyymmddHHMMSS-xxxxxxxx）
+        required: true
+        type: string
+      target_lang:
+        description: 字幕語言
+        default: ko
+        type: string
+      source_lang:
+        description: 影片語言（auto = 自動偵測）
+        default: auto
+        type: string
+      bilingual:
+        description: 同時顯示原文
+        default: "false"
+        type: string
+      style:
+        description: 字幕樣式（outline / box）
+        default: outline
+        type: string
+      position:
+        description: 字幕位置（bottom / middle / top）
+        default: bottom
+        type: string
+
+permissions:
+  contents: write # 把結果推到 results/<job_id> 分支
+
+env:
+  # 使用者輸入一律經由環境變數傳給程式，不直接插進 shell 指令
+  VIDEO_URL: ${{ inputs.url }}
+  JOB_ID: ${{ inputs.job_id }}
+  TARGET_LANG: ${{ inputs.target_lang }}
+  SOURCE_LANG: ${{ inputs.source_lang }}
+  BILINGUAL: ${{ inputs.bilingual }}
+  SUB_STYLE: ${{ inputs.style }}
+  SUB_POSITION: ${{ inputs.position }}
+  WHISPER_MODEL: ${{ vars.WHISPER_MODEL || 'large-v3-turbo' }}
+  RETENTION_DAYS: ${{ vars.RETENTION_DAYS || '7' }}
+  RESULTS_PREFIX: results # 前端 docs/app.js 的 resultRef 要一致
+
+jobs:
+  subtitle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: validate
+        run: |
+          [[ "$JOB_ID" =~ ^[0-9]{14}-[a-z0-9]{8}$ ]] || { echo "::error::job_id 格式不正確"; exit 1; }
+          [[ "$TARGET_LANG" =~ ^[A-Za-z-]{2,8}$ ]] || { echo "::error::target_lang 格式不正確"; exit 1; }
+          [[ "$SOURCE_LANG" =~ ^[a-z]{2,4}$ ]] || { echo "::error::source_lang 格式不正確"; exit 1; }
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-noto-cjk
+          pip install -q -r requirements.txt
+
+      - name: model cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-${{ env.WHISPER_MODEL }}
+
+      # 以下五個步驟名稱對應前端的進度條（docs/app.js 的 STAGES），改名要兩邊一起改
+      - name: download
+        env:
+          IG_COOKIES: ${{ secrets.IG_COOKIES }}
+        run: python -m pipeline download
+
+      - name: transcribe
+        run: python -m pipeline transcribe
+
+      - name: translate
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python -m pipeline translate
+
+      - name: render
+        run: python -m pipeline render
+
+      - name: publish
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash publish.sh
+
+      - name: cleanup old results
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # job_id 開頭就是建立時間，超過保留天數的結果分支直接刪掉
+          cutoff=$(date -u -d "-${RETENTION_DAYS} days" +%Y%m%d%H%M%S)
+          git ls-remote --heads "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/heads/${RESULTS_PREFIX}/*" \
+            | awk '{print $2}' | while read -r ref; do
+              stamp=${ref#"refs/heads/${RESULTS_PREFIX}/"}; stamp=${stamp%%-*}
+              if [[ "$stamp" =~ ^[0-9]{14}$ && "$stamp" < "$cutoff" ]]; then
+                echo "deleting $ref"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/${ref}" || true
+              fi
+            done

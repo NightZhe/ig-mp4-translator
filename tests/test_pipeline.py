@@ -1,0 +1,78 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from pipeline.common import UserError, text_width
+from pipeline.download import normalize_url
+from pipeline.render import ass_time, build_ass, build_srt, srt_time, wrap
+from pipeline.transcribe import MAX_WIDTH, build_cues
+
+
+class UrlTest(unittest.TestCase):
+    def test_strips_tracking_and_normalizes_host(self):
+        self.assertEqual(
+            normalize_url("https://instagram.com/reel/ABC123/?igsh=xyz&utm=1"),
+            "https://www.instagram.com/reel/ABC123/",
+        )
+        self.assertEqual(normalize_url("www.instagram.com/p/XYZ/"), "https://www.instagram.com/p/XYZ/")
+
+    def test_rejects_other_sites_and_lookalikes(self):
+        for bad in ("https://example.com/reel/1", "https://instagram.com.evil.io/reel/1", "https://www.instagram.com/", ""):
+            with self.assertRaises(UserError):
+                normalize_url(bad)
+
+
+class CueTest(unittest.TestCase):
+    def test_long_segment_is_split_at_punctuation(self):
+        words = [{"start": i * 0.3, "end": i * 0.3 + 0.25, "text": ch} for i, ch in enumerate("今天天氣很好，我們一起去公園散步吧然後再去喝一杯咖啡聊聊天好不好呀")]
+        cues = build_cues([{"start": 0, "end": 10, "text": "", "words": words}])
+        self.assertGreater(len(cues), 1)
+        self.assertTrue(cues[0]["text"].endswith("，"))
+        self.assertEqual("".join(c["text"] for c in cues), "".join(w["text"] for w in words))
+        for c in cues:
+            self.assertLessEqual(text_width(c["text"]), MAX_WIDTH)
+
+    def test_sentence_split_across_segments_is_rejoined(self):
+        def seg(start, text):
+            parts = text.split(" ")
+            words = [{"start": start + i * 0.3, "end": start + i * 0.3 + 0.25, "text": " " + w} for i, w in enumerate(parts)]
+            return {"start": start, "end": words[-1]["end"], "text": " " + text, "words": words}
+
+        cues = build_cues([seg(0, "Hello everyone. Today I want to"), seg(1.8, "show you my favorite coffee shop.")])
+        self.assertEqual([c["text"] for c in cues], ["Hello everyone.", "Today I want to show you my favorite coffee shop."])
+
+    def test_short_cue_is_extended_without_overlap(self):
+        cues = build_cues([
+            {"start": 0.0, "end": 0.3, "text": "嗨", "words": []},
+            {"start": 0.6, "end": 2.0, "text": "你好嗎", "words": []},
+        ])
+        self.assertGreater(cues[0]["end"], 0.3)
+        self.assertLess(cues[0]["end"], cues[1]["start"])
+
+
+class RenderTest(unittest.TestCase):
+    def test_wrap_balances_lines_and_respects_width(self):
+        lines = wrap("매장 분위기가 매우 편안해서 오후 내내 컴퓨터를 가지고 일하기 딱 좋아요", 35)
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(text_width(l) <= 35 for l in lines))
+        self.assertGreater(text_width(lines[-1]), 10)  # 最後一行不是孤字
+        self.assertEqual(wrap("짧은 문장", 35), ["짧은 문장"])
+
+    def test_timestamps(self):
+        self.assertEqual(ass_time(3723.456), "1:02:03.46")
+        self.assertEqual(srt_time(3723.456), "01:02:03,456")
+
+    def test_ass_escapes_override_braces_and_adds_original_line(self):
+        cues = [{"start": 0, "end": 2, "text": "原文 {\\an8}", "translation": "번역 {\\b1}"}]
+        ass = build_ass(cues, 1080, 1920, "ko", bilingual=True)
+        dialogue = [l for l in ass.splitlines() if l.startswith("Dialogue")][0]
+        self.assertIn("번역 (b1)", dialogue)
+        self.assertIn("原文 (an8)", dialogue)
+        self.assertIn("Noto Sans CJK KR", ass)
+        self.assertIn("1\n00:00:00,000 --> 00:00:02,000\n번역 {\\b1}\n", build_srt(cues, "translation"))
+
+
+if __name__ == "__main__":
+    unittest.main()
