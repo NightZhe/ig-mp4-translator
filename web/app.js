@@ -1,4 +1,4 @@
-// 影片字幕翻譯前端：把連結送給 /api/jobs，輪詢進度，完成後播放／下載成品。
+// 影片字幕翻譯前端：把連結送給 /api/jobs（或把檔案上傳到 /api/uploads），輪詢進度，完成後播放／下載成品。
 
 const JOBS_KEY = "igsub.jobs";
 const PASSWORD_KEY = "igsub.password";
@@ -19,6 +19,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let languages = [];
 let retentionHours = 24;
+let maxUploadMb = 1024;
+let pickedFile = null; // 使用者選好、準備上傳的影片檔
 let current = null; // 目前顯示在進度卡片上的工作
 let pollToken = 0; // 每次切換工作就 +1，讓舊的輪詢迴圈自己停下來
 let clockTimer = null;
@@ -82,7 +84,57 @@ function looksSupported(raw) {
   } catch { return false; }
 }
 
-const SITE_NAMES = { ig: "Instagram", yt: "YouTube" };
+const SITE_NAMES = { ig: "Instagram", yt: "YouTube", file: "上傳的檔案" };
+
+function formatSize(bytes) {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${(bytes / 1e6).toFixed(1)} MB`;
+}
+
+// ---------- 上傳檔案 ----------
+
+function setFile(file) {
+  $("form-error").hidden = true;
+  if (file) {
+    const looksLikeVideo = file.type.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv|avi|3gp)$/i.test(file.name);
+    const problem = !looksLikeVideo ? "這個檔案不是影片，請選擇 MP4 或 MOV 等影片檔。"
+      : file.size > maxUploadMb * 1024 * 1024 ? `檔案太大（${formatSize(file.size)}），上限是 ${maxUploadMb} MB。`
+      : "";
+    if (problem) {
+      $("form-error").textContent = problem;
+      $("form-error").hidden = false;
+      file = null;
+    }
+  }
+  pickedFile = file || null;
+  $("file-input").value = ""; // 清掉才能再選同一個檔案
+  $("source-url").hidden = Boolean(pickedFile);
+  $("source-file").hidden = !pickedFile;
+  $("upload-progress").hidden = true;
+  if (pickedFile) {
+    $("file-name").textContent = pickedFile.name;
+    $("file-size").textContent = formatSize(pickedFile.size);
+  }
+}
+
+function upload(file, query, headers, onProgress) {
+  // fetch 沒辦法回報上傳進度，所以用 XMLHttpRequest
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `api/uploads?${new URLSearchParams(query)}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) onProgress(ev.loaded / ev.total); };
+    xhr.onerror = () => reject(new ApiError(0, "上傳中斷了，請檢查網路後再試一次。"));
+    xhr.onload = () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch { /* 不是 JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300 && data) return resolve(data);
+      const detail = typeof data?.detail === "string" ? data.detail : "";
+      reject(new ApiError(xhr.status, detail || (xhr.status === 413 ? "檔案太大，伺服器不接受。" : `伺服器回應錯誤（${xhr.status}）`)));
+    };
+    xhr.send(file);
+  });
+}
 
 const langLabel = (code) => languages.find((l) => l.code === code)?.label || code;
 
@@ -119,7 +171,8 @@ function renderStages(job) {
       const dot = document.createElement("span");
       dot.className = "dot";
       const text = document.createElement("span");
-      text.textContent = key === "queue" && job.queue_position > 0 ? `排隊中（前面還有 ${job.queue_position} 支）` : label;
+      text.textContent = key === "queue" && job.queue_position > 0 ? `排隊中（前面還有 ${job.queue_position} 支）`
+        : key === "download" && job.site === "file" ? "檢查影片" : label;
       li.append(dot, text);
       return li;
     }),
@@ -174,7 +227,7 @@ function renderJob(job) {
 
 function showResult(job) {
   if (!$("result").hidden && $("result").dataset.job === job.id) return;
-  const name = `${job.site || "video"}-${job.code}-${job.target_lang}`;
+  const name = job.site === "file" ? `${job.code}-${job.target_lang}` : `${job.site || "video"}-${job.code}-${job.target_lang}`;
   const videoUrl = `api/jobs/${job.id}/video`;
   $("result").dataset.job = job.id;
   $("video").src = videoUrl;
@@ -252,27 +305,35 @@ async function track(id, alive) {
   }
 }
 
-async function submit() {
+function newJob() {
+  // 回到送出畫面；原本那支如果還在跑，會留在「最近的影片」裡
+  pollToken++;
+  current = null;
+  clearInterval(clockTimer);
+  show("compose");
+}
+
+async function submit(onProgress) {
   const url = $("url-input").value.trim();
-  if (!looksSupported(url)) {
-    throw new ApiError(400, "請貼上 Instagram 或 YouTube 的影片連結。");
+  if (!pickedFile && !looksSupported(url)) {
+    throw new ApiError(400, url ? "請貼上 Instagram 或 YouTube 的影片連結。" : "請貼上影片連結，或上傳影片檔。");
   }
   const password = $("password-input").value;
-  const job = await api("/jobs", {
-    method: "POST",
-    headers: password ? { "X-App-Password": password } : {},
-    body: {
-      url,
-      target_lang: $("lang-select").value,
-      source_lang: $("source-select").value,
-      bilingual: $("bilingual").checked,
-      style: $("style-select").value,
-      position: $("position-select").value,
-    },
-  });
+  const headers = password ? { "X-App-Password": password } : {};
+  const options = {
+    target_lang: $("lang-select").value,
+    source_lang: $("source-select").value,
+    bilingual: $("bilingual").checked,
+    style: $("style-select").value,
+    position: $("position-select").value,
+  };
+  const job = pickedFile
+    ? await upload(pickedFile, { name: pickedFile.name, ...options }, headers, onProgress)
+    : await api("/jobs", { method: "POST", headers, body: { url, ...options } });
   if (password) localStorage.setItem(PASSWORD_KEY, password);
   storage.saveJob(job);
   $("url-input").value = "";
+  setFile(null);
   openJob(job);
 }
 
@@ -283,6 +344,7 @@ async function init() {
     const config = await api("/config");
     languages = config.languages;
     retentionHours = config.retention_hours;
+    maxUploadMb = config.max_upload_mb || maxUploadMb;
     $("password-row").hidden = !config.password_required;
     $("password-input").value = localStorage.getItem(PASSWORD_KEY) || "";
   } catch (e) {
@@ -300,14 +362,49 @@ async function init() {
   });
   $("url-input").addEventListener("input", () => { $("form-error").hidden = true; });
 
+  $("pick-file").addEventListener("click", () => $("file-input").click());
+  $("file-input").addEventListener("change", () => setFile($("file-input").files[0]));
+  $("file-clear").addEventListener("click", () => { if (!$("submit").disabled) setFile(null); });
+
+  // 把檔案拖進頁面任何地方都算。dragenter／dragleave 會在子元素間反覆觸發，用計數判斷是否真的離開頁面。
+  let dragDepth = 0;
+  const hasFiles = (ev) => [...(ev.dataTransfer?.types || [])].includes("Files");
+  window.addEventListener("dragenter", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth += 1;
+    $("drop-overlay").hidden = false;
+  });
+  window.addEventListener("dragover", (ev) => { if (hasFiles(ev)) ev.preventDefault(); }); // 不擋的話瀏覽器會直接開啟檔案
+  window.addEventListener("dragleave", (ev) => {
+    if (!hasFiles(ev)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) $("drop-overlay").hidden = true;
+  });
+  window.addEventListener("drop", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth = 0;
+    $("drop-overlay").hidden = true;
+    if ($("submit").disabled) return toast("正在上傳，請等這支傳完");
+    if ($("compose").hidden) newJob();
+    setFile(ev.dataTransfer.files[0]);
+  });
+
   $("job-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const button = $("submit");
     button.disabled = true;
-    button.textContent = "送出中…";
+    button.textContent = pickedFile ? "上傳中 0%" : "送出中…";
     $("form-error").hidden = true;
+    $("upload-progress").value = 0;
+    $("upload-progress").hidden = !pickedFile;
     try {
-      await submit();
+      await submit((ratio) => {
+        const percent = Math.min(100, Math.round(ratio * 100));
+        $("upload-progress").value = percent;
+        button.textContent = percent >= 100 ? "上傳完成，處理中…" : `上傳中 ${percent}%`;
+      });
     } catch (e) {
       if (e.status === 401) localStorage.removeItem(PASSWORD_KEY);
       $("form-error").textContent = e.message;
@@ -315,14 +412,12 @@ async function init() {
     } finally {
       button.disabled = false;
       button.textContent = "產生字幕影片";
+      $("upload-progress").hidden = true;
     }
   });
 
   $("new-job").addEventListener("click", () => {
-    pollToken++;
-    current = null;
-    clearInterval(clockTimer);
-    show("compose");
+    newJob();
     $("url-input").focus();
   });
 

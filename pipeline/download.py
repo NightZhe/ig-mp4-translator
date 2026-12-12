@@ -1,8 +1,10 @@
 """步驟 1：用 yt-dlp 把 Instagram 或 YouTube 影片抓下來，存成 work/source.mp4。"""
 from __future__ import annotations
 
+import json
 import os
 import re
+import subprocess
 import tempfile
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
@@ -138,7 +140,32 @@ def options(site: str) -> dict:
     return opts
 
 
+def check_upload() -> None:
+    """使用者上傳的檔案已經放在 work/source.mp4（不論原本副檔名，ffmpeg 會看內容判斷格式），這裡只檢查能不能用。"""
+    src = WORK / "source.mp4"
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(src)],
+            capture_output=True, text=True, check=True, timeout=120,
+        ).stdout
+        data = json.loads(out)
+    except (subprocess.SubprocessError, ValueError, OSError) as e:
+        raise UserError("這個檔案不是看得懂的影片格式，請上傳 MP4 或 MOV 影片。") from e
+    kinds = {s.get("codec_type") for s in data.get("streams", [])}
+    if "video" not in kinds:
+        raise UserError("這個檔案裡沒有影像，請上傳影片檔。")
+    if "audio" not in kinds:
+        raise UserError("這支影片沒有聲音，沒有內容可以翻譯。")
+    duration = float(data.get("format", {}).get("duration") or 0)
+    if duration > MAX_SECONDS:
+        raise UserError(f"影片長度約 {round(duration / 60)} 分鐘，超過上限 {MAX_SECONDS // 60} 分鐘。")
+    write_json("source.json", {"url": "", "site": "file", "duration": duration})
+    print(f"upload ok {src} ({src.stat().st_size / 1e6:.1f} MB, {duration:.0f}s)")
+
+
 def main() -> None:
+    if os.environ.get("VIDEO_SOURCE") == "upload":
+        return check_upload()
     import yt_dlp
 
     target = parse_url(os.environ.get("VIDEO_URL", ""))

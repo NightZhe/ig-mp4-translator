@@ -33,14 +33,14 @@ def fake_stage(fail_at=None, message="Instagram 拒絕了這次下載"):
 
 class ServerTest(unittest.TestCase):
     def setUp(self):
-        self.original = (server.run_stage, server.APP_PASSWORD)
+        self.original = (server.run_stage, server.APP_PASSWORD, server.MAX_UPLOAD_BYTES)
         server.jobs.clear()
         self.ctx = TestClient(server.app)
         self.client = self.ctx.__enter__()
 
     def tearDown(self):
         self.ctx.__exit__(None, None, None)
-        server.run_stage, server.APP_PASSWORD = self.original
+        server.run_stage, server.APP_PASSWORD, server.MAX_UPLOAD_BYTES = self.original
 
     def wait(self, job_id):
         for _ in range(100):
@@ -64,6 +64,45 @@ class ServerTest(unittest.TestCase):
         self.wait(res.json()["id"])
         self.assertEqual(seen["url"], "https://www.youtube.com/watch?v=s67KyXPtJs8")
         self.assertEqual(self.client.post("/api/jobs", json={"url": "https://www.youtube.com/@channel"}).status_code, 400)
+
+    def test_uploaded_file_is_saved_and_processed(self):
+        seen = {}
+        inner = fake_stage()
+
+        def stage(job, name):
+            if name == "download":
+                seen["bytes"] = (job.dir / "source.mp4").read_bytes()
+            return inner(job, name)
+
+        server.run_stage = stage
+        payload = os.urandom(300_000)
+        res = self.client.post(
+            "/api/uploads",
+            params={"name": "../我的影片 final.v2.MOV", "target_lang": "ja", "bilingual": "true"},
+            content=payload,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual((res.json()["site"], res.json()["code"], res.json()["target_lang"]), ("file", "我的影片 final.v2", "ja"))
+        job = self.wait(res.json()["id"])
+        self.assertEqual(job["state"], "done")
+        self.assertEqual(seen["bytes"], payload)
+        self.assertTrue(server.jobs[job["id"]].options["bilingual"])
+        self.assertEqual(self.client.get(f"/api/jobs/{job['id']}/video").status_code, 200)
+
+    def test_upload_rejections_leave_nothing_behind(self):
+        server.run_stage = fake_stage()
+        server.MAX_UPLOAD_BYTES = 1000
+        before = set(server.JOBS_DIR.iterdir())
+        self.assertEqual(self.client.post("/api/uploads", params={"name": "a.mp4"}, content=b"x" * 1001).status_code, 413)
+        self.assertEqual(self.client.post("/api/uploads", params={"name": "a.mp4"}, content=b"").status_code, 400)
+        self.assertEqual(self.client.post("/api/uploads", params={"name": "a.mp4", "target_lang": "xx"}, content=b"x").status_code, 400)
+        # 沒有 Content-Length（分段傳輸）時，要在接收途中擋下來
+        res = self.client.post("/api/uploads", params={"name": "a.mp4"}, content=(b"x" * 400 for _ in range(4)))
+        self.assertEqual(res.status_code, 413)
+        self.assertEqual(set(server.JOBS_DIR.iterdir()), before)
+        self.assertEqual(server.jobs, {})
+        server.APP_PASSWORD = "secret"
+        self.assertEqual(self.client.post("/api/uploads", params={"name": "a.mp4"}, content=b"x").status_code, 401)
 
     def test_job_runs_all_stages_and_serves_result(self):
         server.run_stage = fake_stage()

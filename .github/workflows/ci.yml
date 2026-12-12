@@ -64,13 +64,31 @@ jobs:
 
       - name: server in container
         run: |
-          docker run -d --name app -p 8000:8000 -e PORT=8000 igsub
+          docker run -d --name app -p 8000:8000 -e PORT=8000 -v "$PWD/hf-cache:/root/.cache/huggingface" igsub
           for i in $(seq 1 30); do curl -fs localhost:8000/api/health && break || sleep 1; done
           curl -fs localhost:8000/ | grep -q "影片字幕翻譯"
           docker exec app deno --version
           curl -fs localhost:8000/api/config
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/api/jobs -H 'Content-Type: application/json' -d '{"url":"https://example.com/x"}')" = 400
           docker logs app
+
+      # 把上一步做出來的測試影片當成使用者上傳的檔案，走一次完整流程
+      - name: upload through the server
+        run: |
+          id=$(curl -fs -X POST --data-binary @work/source.mp4 -H 'Content-Type: application/octet-stream' \
+            "localhost:8000/api/uploads?name=ci-test.mp4&target_lang=ko" | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          for i in $(seq 1 100); do
+            state=$(curl -fs "localhost:8000/api/jobs/$id" | python -c 'import json,sys; j=json.load(sys.stdin); print(j["state"], "|", j["error"])')
+            case "$state" in done*|failed*) break;; esac
+            sleep 3
+          done
+          echo "$state"
+          docker logs app 2>&1 | tail -15
+          case "$state" in
+            done*) curl -fs -o uploaded.mp4 "localhost:8000/api/jobs/$id/video" && test "$(stat -c %s uploaded.mp4)" -gt 100000 ;;
+            *429*) echo "::warning::翻譯服務對這台主機限流（429），上傳流程只驗證到語音辨識" ;;
+            *) exit 1 ;;
+          esac
 
       # 參考用：看 YouTube 對雲端主機的下載請求怎麼回應（它常擋機房 IP）。結果不影響 CI 成敗。
       - name: youtube download (informational)

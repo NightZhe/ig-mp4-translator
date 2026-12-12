@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import queue
+import re
 import secrets
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -34,6 +35,7 @@ RETENTION_HOURS = float(os.environ.get("RETENTION_HOURS", "24"))
 MAX_WAITING = int(os.environ.get("MAX_WAITING", "10"))
 STAGE_TIMEOUT = int(os.environ.get("STAGE_TIMEOUT_SECONDS", "5400"))
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "1024")) * 1024 * 1024
 STAGES = ("download", "transcribe", "translate", "render")
 SOURCE_LANGS = {"auto", "zh", "en", "ja", "ko"}
 
@@ -59,7 +61,7 @@ def pick_model() -> str:
 class Job:
     id: str
     url: str
-    site: str  # ig | yt
+    site: str  # ig | yt | file（使用者上傳的檔案）
     code: str
     options: dict
     state: str = "queued"  # queued | running | done | failed
@@ -85,6 +87,7 @@ def run_stage(job: Job, stage: str) -> str | None:
         **os.environ,
         "WORK_DIR": str(job.dir),
         "VIDEO_URL": job.url,
+        "VIDEO_SOURCE": "upload" if job.site == "file" else "url",
         "TARGET_LANG": job.options["target_lang"],
         "SOURCE_LANG": job.options["source_lang"],
         "BILINGUAL": "true" if job.options["bilingual"] else "false",
@@ -211,30 +214,88 @@ def config() -> dict:
     return {
         "password_required": bool(APP_PASSWORD),
         "retention_hours": RETENTION_HOURS,
+        "max_upload_mb": MAX_UPLOAD_BYTES // 1024 // 1024,
         "languages": [{"code": code, "label": lang["label"]} for code, lang in LANGS.items()],
     }
 
 
-@app.post("/api/jobs")
-def create_job(body: JobRequest, x_app_password: str = Header(default="")) -> dict:
-    if APP_PASSWORD and not hmac.compare_digest(x_app_password.encode(), APP_PASSWORD.encode()):
+def check_request(password: str, options: dict) -> None:
+    if APP_PASSWORD and not hmac.compare_digest(password.encode(), APP_PASSWORD.encode()):
         raise HTTPException(401, "通行碼不正確。")
-    try:
-        target = parse_url(body.url)
-    except UserError as e:
-        raise HTTPException(400, str(e)) from e
-    if body.target_lang not in LANGS:
+    if options["target_lang"] not in LANGS:
         raise HTTPException(400, "不支援的字幕語言。")
-    if body.source_lang not in SOURCE_LANGS or body.style not in ("outline", "box") or body.position not in POSITIONS:
+    if options["source_lang"] not in SOURCE_LANGS or options["style"] not in ("outline", "box") or options["position"] not in POSITIONS:
         raise HTTPException(400, "設定值不正確。")
 
-    job = Job(id=secrets.token_urlsafe(12), options=body.model_dump(exclude={"url"}), **target)
+
+def queue_is_full() -> bool:
+    return sum(1 for j in jobs.values() if j.state == "queued") >= MAX_WAITING
+
+
+def enqueue(job: Job) -> dict:
     with lock:
-        if sum(1 for j in jobs.values() if j.state == "queued") >= MAX_WAITING:
+        if queue_is_full():
             raise HTTPException(429, "目前排隊的影片太多，請過幾分鐘再試。")
         jobs[job.id] = job
     waiting.put(job.id)
     return describe(job)
+
+
+@app.post("/api/jobs")
+def create_job(body: JobRequest, x_app_password: str = Header(default="")) -> dict:
+    options = body.model_dump(exclude={"url"})
+    check_request(x_app_password, options)
+    try:
+        target = parse_url(body.url)
+    except UserError as e:
+        raise HTTPException(400, str(e)) from e
+    return enqueue(Job(id=secrets.token_urlsafe(12), options=options, **target))
+
+
+def file_label(name: str) -> str:
+    """把上傳檔名整理成可以顯示、也可以當下載檔名的短名稱（去掉路徑、副檔名與不能用在檔名的字元）。"""
+    base = re.split(r"[\\/]", name)[-1]
+    stem = base.rsplit(".", 1)[0] if "." in base.strip(".") else base
+    stem = re.sub(r'[\x00-\x1f<>:"|?*]', "", stem).strip(" .")
+    return stem[:60] or "video"
+
+
+@app.post("/api/uploads")
+async def upload_job(
+    request: Request,
+    name: str = "",
+    target_lang: str = "ko",
+    source_lang: str = "auto",
+    bilingual: bool = False,
+    style: str = "outline",
+    position: str = "lowest",
+    x_app_password: str = Header(default=""),
+) -> dict:
+    """上傳影片檔：請求本體就是檔案內容，邊收邊寫進磁碟，不會整個讀進記憶體。"""
+    options = {"target_lang": target_lang, "source_lang": source_lang, "bilingual": bilingual, "style": style, "position": position}
+    check_request(x_app_password, options)
+    too_big = HTTPException(413, f"檔案太大，上限是 {MAX_UPLOAD_BYTES // 1024 // 1024} MB。")
+    if int(request.headers.get("content-length") or 0) > MAX_UPLOAD_BYTES:
+        raise too_big
+    if queue_is_full():  # 先擋一次，免得傳了半天才被拒絕
+        raise HTTPException(429, "目前排隊的影片太多，請過幾分鐘再試。")
+
+    job = Job(id=secrets.token_urlsafe(12), url="", site="file", code=file_label(name), options=options)
+    job.dir.mkdir(parents=True, exist_ok=True)
+    size = 0
+    try:
+        with open(job.dir / "source.mp4", "wb") as out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise too_big
+                out.write(chunk)
+        if size == 0:
+            raise HTTPException(400, "沒有收到檔案內容，請重新選擇檔案。")
+        return enqueue(job)
+    except BaseException:  # 包含上傳到一半斷線：半個檔案不留
+        shutil.rmtree(job.dir, ignore_errors=True)
+        raise
 
 
 def find_job(job_id: str) -> Job:

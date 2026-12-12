@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="drop-overlay" hidden><span>放開就選用這支影片</span></div>
   <header class="top">
     <div class="brand">
       <span class="logo" aria-hidden="true"><i></i><i></i></span>
@@ -21,11 +22,31 @@
     <!-- 送出新影片 -->
     <section id="compose" class="card" hidden>
       <form id="job-form" novalidate>
-        <label for="url-input">影片連結（Instagram 或 YouTube）</label>
-        <div class="url-row">
-          <input id="url-input" type="url" inputmode="url" autocomplete="off" spellcheck="false"
-                 placeholder="貼上 IG 或 YouTube 的影片網址" required>
-          <button id="paste" class="ghost" type="button">貼上</button>
+        <div id="source-url">
+          <label for="url-input">影片連結（Instagram 或 YouTube）</label>
+          <div class="url-row">
+            <input id="url-input" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+                   placeholder="貼上 IG 或 YouTube 的影片網址">
+            <button id="paste" class="ghost" type="button">貼上</button>
+          </div>
+          <p class="or" aria-hidden="true"><span>或</span></p>
+          <button id="pick-file" class="drop" type="button">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>上傳影片檔</span>
+            <small class="drop-hint">也可以把檔案拖進這個頁面</small>
+          </button>
+        </div>
+        <input id="file-input" type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv" hidden>
+        <div id="source-file" hidden>
+          <label id="file-label">要翻譯的影片檔</label>
+          <div class="file-chip" aria-labelledby="file-label">
+            <div class="file-text">
+              <span id="file-name"></span>
+              <span id="file-size" class="muted"></span>
+            </div>
+            <button id="file-clear" class="ghost" type="button" aria-label="移除檔案，改貼連結">✕</button>
+          </div>
+          <progress id="upload-progress" max="100" value="0" hidden></progress>
         </div>
 
         <label for="lang-select">字幕語言</label>
@@ -63,7 +84,7 @@
 
         <p id="form-error" class="error" role="alert" hidden></p>
         <button id="submit" class="primary" type="submit">產生字幕影片</button>
-        <p class="hint">一分鐘的短片大約需要 1–3 分鐘，長影片會更久（上限 1 小時的影片）。送出後可以關掉頁面，回來再從「最近的影片」看結果。</p>
+        <p class="hint">一分鐘的短片大約需要 1–3 分鐘，長影片會更久（上限 1 小時的影片）。連結送出後可以關掉頁面，回來再從「最近的影片」看結果；上傳檔案時請等上傳完成再離開。</p>
       </form>
     </section>
 
