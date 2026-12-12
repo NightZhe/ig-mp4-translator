@@ -69,8 +69,12 @@ def explain(site: str, err: Exception) -> str:
             return "這支影片有年齡限制，需要登入才能看。請管理者設定 YT_COOKIES（見 README）。"
         if "members-only" in low or "join this channel" in low:
             return "這支影片是頻道會員限定，無法下載。"
-        if "unavailable" in low or "removed" in low or "does not exist" in low:
-            return "找不到這支影片：可能已被移除、連結有誤，或主機所在的地區看不到。"
+        if "unavailable" in low or "removed" in low or "does not exist" in low or "isn't available" in low or "isn’t available" in low:
+            # YouTube 擋雲端主機的 IP 時，也常只回「Video unavailable」，從訊息分不出來
+            return (
+                "YouTube 沒有給出這支影片：可能是連結有誤、影片已移除或有地區限制，也可能是 YouTube 擋了主機的 IP。"
+                "請先確認連結在瀏覽器打得開；打得開卻一直失敗，請管理者在主機的環境變數設定 YT_COOKIES（見 README）。"
+            )
         if "live" in low and ("not started" in low or "premiere" in low or "begin" in low):
             return "這支影片還沒開始播出，無法處理。"
         return f"下載失敗：{msg[:300]}"

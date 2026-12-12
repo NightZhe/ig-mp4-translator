@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pipeline.common import UserError, text_width
-from pipeline.download import normalize_url, parse_url
+from pipeline.download import explain, normalize_url, parse_url
 from pipeline.render import ass_time, build_ass, build_srt, srt_time, wrap
 from pipeline.transcribe import MAX_WIDTH, build_cues
 
@@ -54,6 +54,15 @@ class UrlTest(unittest.TestCase):
         ):
             with self.assertRaises(UserError, msg=bad):
                 parse_url(bad)
+
+
+    def test_youtube_refusals_point_to_cookies(self):
+        for msg in (
+            "ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies",
+            "ERROR: [youtube] abc: Video unavailable. This content isn’t available.",
+        ):
+            self.assertIn("YT_COOKIES", explain("yt", Exception(msg)), msg)
+        self.assertNotIn("COOKIES", explain("yt", Exception("ERROR: [youtube] abc: Private video. Sign in if you've been granted access")))
 
 
 class CueTest(unittest.TestCase):
