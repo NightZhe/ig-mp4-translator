@@ -51,6 +51,7 @@
 
         <label for="lang-select">字幕語言</label>
         <select id="lang-select"></select>
+        <p class="hint field-hint">下載的影片會燒上這個語言的字幕。另外會有一個觀看頁面，觀眾可以自己切換中文／韓文字幕。</p>
 
         <div id="password-row" hidden>
           <label for="password-input">通行碼</label>
@@ -102,10 +103,21 @@
 
       <div id="result" hidden>
         <video id="video" controls playsinline preload="metadata"></video>
-        <div class="actions">
-          <a id="download-video" class="primary button">下載影片</a>
-          <button id="share-video" class="ghost" type="button" hidden>分享／存到相簿</button>
-          <a id="download-srt" class="ghost button">字幕檔 (.srt)</a>
+        <div id="watch-box" class="watch-box" hidden>
+          <p><strong>觀看頁面</strong></p>
+          <p id="watch-note" class="muted small"></p>
+          <div class="actions">
+            <a id="open-watch" class="primary button" target="_blank" rel="noopener">開啟觀看頁面</a>
+            <button id="copy-watch" class="ghost" type="button">複製連結</button>
+          </div>
+        </div>
+        <div class="downloads">
+          <p id="downloads-label">下載</p>
+          <div class="actions">
+            <a id="download-video" class="ghost button">下載影片</a>
+            <button id="share-video" class="ghost" type="button" hidden>分享／存到相簿</button>
+            <a id="download-srt" class="ghost button">字幕檔 (.srt)</a>
+          </div>
         </div>
         <p id="result-note" class="hint"></p>
       </div>

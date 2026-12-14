@@ -53,6 +53,7 @@ p { margin: 0 0 10px; }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
 .hint { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+.field-hint { margin-top: 6px; }
 .error { color: var(--bad); font-size: 14px; margin: 8px 0 0; }
 code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px; }
 a { color: inherit; }
@@ -154,6 +155,24 @@ video { width: 100%; max-height: 70vh; border-radius: 10px; background: #000; di
 .actions .ghost { flex: 1 1 0; white-space: nowrap; }
 .job-foot { display: flex; justify-content: flex-end; align-items: center; margin-top: 16px; gap: 12px; }
 .job-foot:not(:has(> :not([hidden]))) { display: none; }
+
+.watch-box { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.watch-box p { margin: 0 0 2px; }
+.watch-box .actions .primary { flex: 1 1 60%; }
+.downloads { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.downloads > p { margin: 0; font-weight: 600; font-size: 14px; }
+.downloads .ghost { flex: 1 1 auto; }
+
+/* 觀看頁面 */
+body.watch main { max-width: 760px; margin: 0 auto; padding-top: 16px; }
+body.watch video { max-height: 78vh; }
+body.watch h1 { font-size: 18px; line-height: 1.4; margin: 14px 2px; overflow-wrap: anywhere; }
+/* 瀏覽器預設的字幕大小是照影片高度算的，直式影片會大到一行塞不下，改成照螢幕寬度 */
+body.watch video::cue { font-size: clamp(15px, 4.2vw, 26px); line-height: 1.35; background: rgb(0 0 0 / 0.72); color: #fff; }
+.seg-label { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+.seg { display: flex; gap: 8px; flex-wrap: wrap; }
+.seg button { flex: 1 1 0; white-space: nowrap; background: var(--field); color: inherit; border-color: var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
 #history h2 { font-size: 14px; color: var(--muted); font-weight: 600; margin: 24px 2px 8px; }
 #history-list { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }

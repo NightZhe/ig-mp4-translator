@@ -11,7 +11,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from .common import LANGS, UserError, read_json, write_json
+from .common import LANGS, track_langs, UserError, read_json, write_json
 
 CLAUDE_MODEL = "claude-opus-5-5"
 CHUNK = 200
@@ -119,6 +119,38 @@ def translate_google(texts: list[str], target: str) -> list[str]:
     return out
 
 
+def to_traditional(text: str) -> str:
+    """簡體轉台灣用的繁體字（只換字，不改用詞）；「臺」照台灣一般寫法用「台」。"""
+    global _converter
+    if _converter is None:
+        from opencc import OpenCC
+
+        _converter = OpenCC("s2tw")
+    return _converter.convert(text).replace("臺", "台")
+
+
+_converter = None
+
+
+def translate_to(texts: list[str], source: str, target: str) -> tuple[list[str], str]:
+    """把整支影片的句子翻成 target，回傳（譯文, 用了哪個翻譯引擎）。"""
+    if source == target.split("-")[0]:
+        # 原文就是目標語言，直接上字幕。中文要另外轉成繁體：語音辨識有時會寫出簡體，而翻譯服務不會幫忙轉。
+        return [to_traditional(t) for t in texts] if target == "zh-TW" else texts, "none"
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        try:
+            partial = translate_claude(texts, target)
+            missing = [i for i, t in enumerate(partial) if t is None]
+            for i, t in zip(missing, translate_google([texts[i] for i in missing], target)):
+                partial[i] = t
+            return partial, "claude"
+        except UserError:
+            raise
+        except Exception as e:
+            print(f"Claude 翻譯失敗，改用 Google 翻譯：{type(e).__name__}: {e}")
+    return translate_google(texts, target), "google"
+
+
 def main() -> None:
     target = os.environ.get("TARGET_LANG", "ko")
     if target not in LANGS:
@@ -128,25 +160,19 @@ def main() -> None:
     texts = [c["text"] for c in cues]
     source = data.get("language", "")
 
-    if source == target.split("-")[0] and target != "zh-TW":
-        translations, engine = texts, "none"  # 原文就是目標語言，直接上字幕
-    else:
-        translations, engine = None, "google"
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            try:
-                partial = translate_claude(texts, target)
-                missing = [i for i, t in enumerate(partial) if t is None]
-                for i, t in zip(missing, translate_google([texts[i] for i in missing], target)):
-                    partial[i] = t
-                translations, engine = partial, "claude"
-            except UserError:
+    # 燒進影片的語言一定要翻成功；觀看頁面多出來的語言翻不成就略過，不讓整支影片失敗
+    done: dict[str, list[str]] = {}
+    engines: dict[str, str] = {}
+    for lang in track_langs(target):
+        try:
+            done[lang], engines[lang] = translate_to(texts, source, lang)
+        except UserError as e:
+            if lang == target:
                 raise
-            except Exception as e:
-                print(f"Claude 翻譯失敗，改用 Google 翻譯：{type(e).__name__}: {e}")
-        if translations is None:
-            translations = translate_google(texts, target)
+            print(f"skipped {lang} subtitles: {e}", flush=True)
 
-    for cue, t in zip(cues, translations):
-        cue["translation"] = t or cue["text"]
-    write_json("translated.json", {**data, "target": target, "engine": engine, "cues": cues})
-    print(f"translated {len(cues)} cues via {engine}")
+    for i, cue in enumerate(cues):
+        cue["translations"] = {lang: lines[i] or cue["text"] for lang, lines in done.items()}
+        cue["translation"] = cue["translations"][target]
+    write_json("translated.json", {**data, "target": target, "engine": engines[target], "tracks": list(done), "cues": cues})
+    print(f"translated {len(cues)} cues into {', '.join(f'{lang} ({engines[lang]})' for lang in done)}")

@@ -4,6 +4,11 @@
 
 打開網址就能用，不需要登入或權杖。
 
+每支影片做完會有兩種成品：
+
+- **觀看頁面**（`/w/<代碼>`）：一個可以傳給別人的連結。觀眾打開後自己選看中文或韓文字幕，也可以關掉。連結後面加 `?lang=ko` 或 `?lang=zh-TW` 可以指定預設語言。
+- **下載影片**：把你選的那一種語言的字幕直接燒進畫面的 MP4，適合再上傳到別的平台。
+
 ## 怎麼運作
 
 一個網站服務（`server.py`）同時提供頁面和 API，影片在背景一支一支處理：
@@ -11,11 +16,13 @@
 ```
 download    yt-dlp 下載 IG／YouTube 影片（YouTube 最高取 1080p）
 transcribe  faster-whisper 語音辨識（自動偵測語言）
-translate   翻譯（有 ANTHROPIC_API_KEY 用 Claude，否則用 Google 翻譯）
-render      ffmpeg 把字幕燒進影片
+translate   翻譯成中文、韓文和你選的語言（有 ANTHROPIC_API_KEY 用 Claude，否則用 Google 翻譯）
+render      ffmpeg 把字幕燒進影片，另外輸出觀看頁面用的無字幕影片和各語言字幕檔
 ```
 
-成品保留 24 小時後自動刪除。服務重新部署或重啟時，處理中的工作和舊成品會一起清掉，重新送出即可。
+成品（包含觀看頁面的連結）保留 24 小時後自動刪除，可以用 `RETENTION_HOURS` 調整。
+
+服務重新部署或重啟時，處理中的工作會中斷，重新送出即可。已完成的成品存在 `JOBS_DIR`（預設 `/tmp/ig-subtitle-jobs`）：這個位置在容器裡，重新部署就會消失，觀看連結也跟著失效。想讓連結撐過重新部署，要在 Railway 幫這個服務加一個 Volume（例如掛在 `/data`），再把 `JOBS_DIR` 設成 `/data/jobs`。
 
 ## 部署到 Railway
 
@@ -38,7 +45,8 @@ render      ffmpeg 把字幕燒進影片
 | `WHISPER_MODEL` | 指定語音辨識模型，不讓服務自動挑。 |
 | `MAX_VIDEO_SECONDS` | 影片長度上限（秒），預設 `3600`（1 小時）。 |
 | `MAX_UPLOAD_MB` | 上傳影片檔的大小上限，預設 `1024`（1 GB）。 |
-| `RETENTION_HOURS` | 成品保留時數，預設 `24`。 |
+| `RETENTION_HOURS` | 成品與觀看連結的保留時數，預設 `24`。 |
+| `JOBS_DIR` | 成品存放的位置，預設 `/tmp/ig-subtitle-jobs`。放在 Volume 上，觀看連結才不會因為重新部署而失效。 |
 
 ### YouTube 下載被擋時：設定 `YT_COOKIES`
 

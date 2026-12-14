@@ -32,6 +32,8 @@ def probe(path) -> dict:
         "width": w,
         "height": h,
         "audio_codec": audio["codec_name"] if audio else None,
+        "video_codec": video.get("codec_name"),
+        "pix_fmt": video.get("pix_fmt"),
         "duration": float(data.get("format", {}).get("duration") or 0),
     }
 
@@ -121,28 +123,61 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return header + "\n".join(lines) + "\n"
 
 
-def build_srt(cues, key: str) -> str:
+def build_srt(cues, text_of) -> str:
     blocks = [
-        f"{i}\n{srt_time(c['start'])} --> {srt_time(c['end'])}\n{c[key].strip()}\n"
+        f"{i}\n{srt_time(c['start'])} --> {srt_time(c['end'])}\n{text_of(c).strip()}\n"
         for i, c in enumerate(cues, 1)
     ]
     return "\n".join(blocks)
 
 
-def encode(src, dst, crf: int, audio_codec, shrink: bool = False) -> None:
+def vtt_time(t: float) -> str:
+    return srt_time(t).replace(",", ".")
+
+
+def build_vtt(cues, text_of) -> str:
+    """觀看頁面用的 WebVTT 字幕：瀏覽器內建的字幕功能只吃這個格式。"""
+    blocks = ["WEBVTT\n"]
+    for c in cues:
+        text = " ".join(text_of(c).split()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        blocks.append(f"{vtt_time(c['start'])} --> {vtt_time(c['end'])}\n{text}\n")
+    return "\n".join(blocks)
+
+
+def encode(src, dst, crf: int, audio_codec, shrink: bool = False, subs: bool = True) -> None:
     audio = ["-c:a", "copy"] if audio_codec == "aac" else ["-c:a", "aac", "-b:a", "160k"] if audio_codec else ["-an"]
+    filters = [
+        "scale=if(gt(iw\\,ih)\\,-2\\,720):if(gt(iw\\,ih)\\,720\\,-2)" if shrink else "",
+        "ass=subs.ass" if subs else "",
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    ]
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error", "-i", src,
-        "-vf", ("scale=if(gt(iw\\,ih)\\,-2\\,720):if(gt(iw\\,ih)\\,720\\,-2)," if shrink else "") + "ass=subs.ass,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-vf", ",".join(f for f in filters if f),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
         *audio, "-movflags", "+faststart", dst,
     ]
     subprocess.run(cmd, check=True, cwd=WORK)  # 在 work/ 裡執行，濾鏡的字幕路徑就不必跳脫
 
 
+def make_clean(info: dict, crf: int, shrink: bool) -> str:
+    """觀看頁面用的無字幕影片。瀏覽器本來就能播的格式直接換個容器（幾秒鐘），其他的才重新編碼。"""
+    playable = info["video_codec"] == "h264" and info["pix_fmt"] in ("yuv420p", "yuvj420p") and info["audio_codec"] in ("aac", None)
+    if playable:
+        cmd = [
+            "ffmpeg", "-y", "-loglevel", "error", "-i", "source.mp4",
+            "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", "clean.mp4",
+        ]
+        if subprocess.run(cmd, cwd=WORK).returncode == 0:
+            return "copied"
+    encode("source.mp4", "clean.mp4", crf, info["audio_codec"], shrink, subs=False)
+    return "encoded"
+
+
 def main() -> None:
     data = read_json("translated.json")
     cues, target = data["cues"], data["target"]
+    tracks = data.get("tracks") or [target]
     info = probe(WORK / "source.mp4")
     style = os.environ.get("SUB_STYLE", "outline")
     position = os.environ.get("SUB_POSITION", "lowest")
@@ -153,12 +188,18 @@ def main() -> None:
         position=position if position in POSITIONS else "lowest",
     )
     (WORK / "subs.ass").write_text(ass, encoding="utf-8")
-    (WORK / f"subtitles.{target}.srt").write_text(build_srt(cues, "translation"), encoding="utf-8")
-    (WORK / "subtitles.original.srt").write_text(build_srt(cues, "text"), encoding="utf-8")
+    for lang in tracks:
+        def text_of(c, lang=lang):
+            return (c.get("translations") or {}).get(lang) or c["translation"]
+
+        (WORK / f"subtitles.{lang}.srt").write_text(build_srt(cues, text_of), encoding="utf-8")
+        (WORK / f"subtitles.{lang}.vtt").write_text(build_vtt(cues, text_of), encoding="utf-8")
+    (WORK / "subtitles.original.srt").write_text(build_srt(cues, lambda c: c["text"]), encoding="utf-8")
 
     out = WORK / "output.mp4"
     crf = 20 if info["duration"] <= 300 else 23  # 長影片壓縮多一點，檔案才不會太大
     # 超過 20 分鐘的影片縮到 720p 再燒字幕：編碼時間和檔案大小都少一半以上
     shrink = info["duration"] > LONG_SECONDS and min(info["width"], info["height"]) > 720
     encode("source.mp4", "output.mp4", crf, info["audio_codec"], shrink)
-    print(f"rendered {out} ({out.stat().st_size / 1e6:.1f} MB, {info['width']}x{info['height']})")
+    how = make_clean(info, crf, shrink)
+    print(f"rendered {out} ({out.stat().st_size / 1e6:.1f} MB, {info['width']}x{info['height']}); clean.mp4 {how}; subtitles: {', '.join(tracks)}")

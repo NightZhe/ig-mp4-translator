@@ -10,12 +10,21 @@ from pathlib import Path
 WORK = Path(os.environ.get("WORK_DIR", "work"))
 
 # 前端的字幕語言選單由 /api/config 從這裡帶出
+# native 是觀看頁面上給觀眾看的語言名稱（用該語言自己的寫法）
 LANGS = {
-    "ko": {"name": "Korean", "label": "韓文", "font": "Noto Sans CJK KR"},
-    "ja": {"name": "Japanese", "label": "日文", "font": "Noto Sans CJK JP"},
-    "en": {"name": "English", "label": "英文", "font": "Noto Sans CJK TC"},
-    "zh-TW": {"name": "Traditional Chinese (Taiwan)", "label": "繁體中文", "font": "Noto Sans CJK TC"},
+    "ko": {"name": "Korean", "label": "韓文", "native": "한국어", "font": "Noto Sans CJK KR"},
+    "ja": {"name": "Japanese", "label": "日文", "native": "日本語", "font": "Noto Sans CJK JP"},
+    "en": {"name": "English", "label": "英文", "native": "English", "font": "Noto Sans CJK TC"},
+    "zh-TW": {"name": "Traditional Chinese (Taiwan)", "label": "繁體中文", "native": "中文", "font": "Noto Sans CJK TC"},
 }
+
+# 觀看頁面一律提供這幾種字幕讓觀眾切換（另外加上使用者選來燒進影片的那一種）
+WATCH_LANGS = ("zh-TW", "ko")
+
+
+def track_langs(target: str) -> list[str]:
+    """這支影片要準備哪些語言的字幕：燒進影片的那一種排第一，其餘是觀看頁面用的。"""
+    return [target, *(lang for lang in WATCH_LANGS if lang != target)]
 
 
 class UserError(Exception):

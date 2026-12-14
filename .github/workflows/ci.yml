@@ -60,6 +60,10 @@ jobs:
           assert data["language"] == "en", data["language"]
           assert re.search(r"[가-힣]", open("work/subtitles.ko.srt", encoding="utf-8").read()), "譯文裡沒有韓文"
           assert os.path.getsize("work/output.mp4") > 100_000
+          # 觀看頁面用的：沒有燒字幕的影片，以及每種語言一份 WebVTT 字幕
+          assert os.path.getsize("work/clean.mp4") > 100_000
+          assert open("work/subtitles.ko.vtt", encoding="utf-8").read().startswith("WEBVTT")
+          print("tracks:", data.get("tracks"))
           PY
 
       - name: server in container
@@ -85,7 +89,14 @@ jobs:
           echo "$state"
           docker logs app 2>&1 | tail -15
           case "$state" in
-            done*) curl -fs -o uploaded.mp4 "localhost:8000/api/jobs/$id/video" && test "$(stat -c %s uploaded.mp4)" -gt 100000 ;;
+            done*)
+              curl -fs -o uploaded.mp4 "localhost:8000/api/jobs/$id/video" && test "$(stat -c %s uploaded.mp4)" -gt 100000
+              # 觀看頁面：頁面本身、無字幕影片、中文與韓文字幕
+              curl -fs "localhost:8000/w/$id" | grep -q "watch.js"
+              curl -fs -o clean.mp4 "localhost:8000/api/jobs/$id/clean" && test "$(stat -c %s clean.mp4)" -gt 100000
+              curl -fs "localhost:8000/api/jobs/$id/subtitles/ko.vtt" | head -4
+              curl -fs "localhost:8000/api/jobs/$id/subtitles/zh-TW.vtt" | head -4
+              ;;
             *429*) echo "::warning::翻譯服務對這台主機限流（429），上傳流程只驗證到語音辨識" ;;
             *) exit 1 ;;
           esac

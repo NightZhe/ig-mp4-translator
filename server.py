@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from pipeline.common import LANGS, UserError
+from pipeline.common import LANGS, WATCH_LANGS, UserError
 from pipeline.download import parse_url
 from pipeline.render import POSITIONS
 
@@ -70,6 +70,7 @@ class Job:
     result: dict | None = None
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
+    title: str = ""
 
     @property
     def dir(self) -> Path:
@@ -121,15 +122,52 @@ def process(job: Job) -> None:
         job.stages[stage] = "done"
     else:
         translated = json.loads((job.dir / "translated.json").read_text(encoding="utf-8"))
+        tracks = [t for t in translated.get("tracks") or [job.options["target_lang"]] if (job.dir / f"subtitles.{t}.vtt").exists()]
+        tracks.sort(key=lambda t: WATCH_LANGS.index(t) if t in WATCH_LANGS else len(WATCH_LANGS))  # 觀看頁面的按鈕順序：中文、韓文、其他
         job.result = {
             "cue_count": len(translated["cues"]),
             "engine": translated["engine"],
             "source_language": translated["language"],
             "size": (job.dir / "output.mp4").stat().st_size,
+            # 觀看頁面可以切換的字幕；有無字幕版影片才開放觀看頁面
+            "tracks": [{"code": t, "label": LANGS[t]["label"], "native": LANGS[t]["native"]} for t in tracks if t in LANGS],
+            "watchable": (job.dir / "clean.mp4").exists(),
         }
+        job.title = read_title(job)
         job.state = "done"
     job.finished_at = time.time()
     (job.dir / "source.mp4").unlink(missing_ok=True)  # 原始影片用完就刪，省磁碟
+    save_job(job)
+
+
+def read_title(job: Job) -> str:
+    """影片標題（YouTube 的片名、IG 的貼文說明）；上傳的檔案用檔名。"""
+    try:
+        title = json.loads((job.dir / "source.json").read_text(encoding="utf-8")).get("title") or ""
+    except (OSError, ValueError):
+        title = ""
+    return " ".join(title.split())[:120] or job.code
+
+
+def save_job(job: Job) -> None:
+    """把做完的工作記在磁碟上。JOBS_DIR 放在不會隨重新部署消失的磁碟（例如 Railway Volume）時，重啟後連結仍然有效。"""
+    if job.dir.exists():
+        (job.dir / "job.json").write_text(json.dumps(asdict(job), ensure_ascii=False), encoding="utf-8")
+
+
+def load_jobs() -> None:
+    """啟動時找回磁碟上已完成、還沒過期的工作；做到一半的沒辦法接續，直接清掉。"""
+    cutoff = time.time() - RETENTION_HOURS * 3600
+    for path in JOBS_DIR.iterdir():
+        if not path.is_dir() or not re.fullmatch(r"[A-Za-z0-9_-]{16}", path.name):
+            continue  # 不是這個服務建立的資料夾（例如磁碟自帶的 lost+found），不要動
+        try:
+            job = Job(**json.loads((path / "job.json").read_text(encoding="utf-8")))
+            if job.id != path.name or job.state != "done" or (job.finished_at or 0) < cutoff:
+                raise ValueError("stale")
+            jobs[job.id] = job
+        except (OSError, ValueError, TypeError):
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def cleanup() -> None:
@@ -176,6 +214,7 @@ def describe(job: Job) -> dict:
         "result": job.result,
         "site": job.site,
         "code": job.code,
+        "title": job.title or job.code,
         "target_lang": job.options["target_lang"],
         "created_at": job.created_at,
         "finished_at": job.finished_at,
@@ -194,8 +233,8 @@ class JobRequest(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    shutil.rmtree(JOBS_DIR, ignore_errors=True)  # 重啟後記憶體裡的工作清單已經不在，舊檔也沒用了
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    load_jobs()
     threading.Thread(target=worker, daemon=True).start()
     print(f"whisper model: {pick_model()}, retention: {RETENTION_HOURS}h, password: {'on' if APP_PASSWORD else 'off'}")
     yield
@@ -215,6 +254,7 @@ def config() -> dict:
         "password_required": bool(APP_PASSWORD),
         "retention_hours": RETENTION_HOURS,
         "max_upload_mb": MAX_UPLOAD_BYTES // 1024 // 1024,
+        "watch_langs": list(WATCH_LANGS),
         "languages": [{"code": code, "label": lang["label"]} for code, lang in LANGS.items()],
     }
 
@@ -326,6 +366,28 @@ def get_video(job_id: str) -> FileResponse:
 @app.get("/api/jobs/{job_id}/srt")
 def get_srt(job_id: str) -> FileResponse:
     return FileResponse(result_file(job_id, "subtitles.{lang}.srt"), media_type="application/x-subrip")
+
+
+@app.get("/api/jobs/{job_id}/clean")
+def get_clean_video(job_id: str) -> FileResponse:
+    """沒有燒字幕的影片，觀看頁面用它搭配可切換的字幕。"""
+    return FileResponse(result_file(job_id, "clean.mp4"), media_type="video/mp4")
+
+
+SUBTITLE_TYPES = {"vtt": "text/vtt; charset=utf-8", "srt": "application/x-subrip"}
+
+
+@app.get("/api/jobs/{job_id}/subtitles/{lang}.{ext}")
+def get_subtitles(job_id: str, lang: str, ext: str) -> FileResponse:
+    if lang not in LANGS or ext not in SUBTITLE_TYPES:  # lang 會拿去組檔名，只接受已知的語言代碼
+        raise HTTPException(404, "沒有這種字幕。")
+    return FileResponse(result_file(job_id, f"subtitles.{lang}.{ext}"), media_type=SUBTITLE_TYPES[ext])
+
+
+@app.get("/w/{job_id}")
+def watch_page(job_id: str) -> FileResponse:
+    """觀看頁面：觀眾自己選字幕語言。影片存不存在由頁面向 API 查詢後顯示。"""
+    return FileResponse(ROOT / "web" / "watch.html", media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

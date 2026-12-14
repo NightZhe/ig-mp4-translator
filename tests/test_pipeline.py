@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pipeline.common import UserError, text_width
 from pipeline.download import blocked, cookie_text, explain, normalize_url, parse_url
-from pipeline.render import ass_time, build_ass, build_srt, srt_time, wrap
+from pipeline.render import ass_time, build_ass, build_srt, build_vtt, srt_time, wrap
 from pipeline.transcribe import MAX_WIDTH, build_cues
 
 
@@ -79,6 +79,59 @@ class UrlTest(unittest.TestCase):
         self.assertEqual(cookie_text("# comment\n\n.youtube.com\tTRUE\t/\tFALSE\t0\tEMPTY\n").splitlines()[1].count("\t"), 6)
 
 
+class TracksTest(unittest.TestCase):
+    def test_vtt_escapes_markup_and_uses_dot_milliseconds(self):
+        cues = [{"start": 1.5, "end": 3723.456, "text": "x", "translation": "A&B <b>굵게</b>\n둘째 줄"}]
+        self.assertEqual(
+            build_vtt(cues, lambda c: c["translation"]),
+            "WEBVTT\n\n00:00:01.500 --> 01:02:03.456\nA&amp;B &lt;b&gt;굵게&lt;/b&gt; 둘째 줄\n",
+        )
+
+    def test_every_video_gets_chinese_and_korean_with_the_burned_language_first(self):
+        from pipeline.common import track_langs
+
+        self.assertEqual(track_langs("ko"), ["ko", "zh-TW"])
+        self.assertEqual(track_langs("zh-TW"), ["zh-TW", "ko"])
+        self.assertEqual(track_langs("ja"), ["ja", "zh-TW", "ko"])
+
+    def test_chinese_speech_becomes_traditional_subtitles_without_a_translation_request(self):
+        from pipeline import translate
+
+        def google(texts, target):
+            raise AssertionError("中文影片的中文字幕不應該送去翻譯")
+
+        saved, translate.translate_google = translate.translate_google, google
+        try:
+            lines, engine = translate.translate_to(["这个软件里的头发和发现", "台湾的咖啡厅"], "zh", "zh-TW")
+        finally:
+            translate.translate_google = saved
+        self.assertEqual((lines, engine), (["這個軟件裡的頭髮和發現", "台灣的咖啡廳"], "none"))
+
+    def test_extra_language_failing_does_not_fail_the_video(self):
+        import json, os, tempfile
+        from pathlib import Path
+        from pipeline import common, translate
+
+        work = Path(tempfile.mkdtemp())
+        (work / "segments.json").write_text(json.dumps({"language": "ko", "cues": [{"start": 0, "end": 1, "text": "안녕"}]}), encoding="utf-8")
+
+        def google(texts, target):
+            raise UserError("翻譯服務暫時無法使用")
+
+        saved = (common.WORK, translate.translate_google, os.environ.get("TARGET_LANG"))
+        common.WORK, translate.translate_google, os.environ["TARGET_LANG"] = work, google, "ko"
+        try:
+            translate.main()  # 韓文影片配韓文字幕不用翻；中文翻不成只是少一條字幕
+            data = json.loads((work / "translated.json").read_text(encoding="utf-8"))
+            self.assertEqual((data["tracks"], data["engine"], data["cues"][0]["translations"]), (["ko"], "none", {"ko": "안녕"}))
+            os.environ["TARGET_LANG"] = "ja"  # 使用者選的語言翻不成，整支影片要失敗
+            with self.assertRaises(UserError):
+                translate.main()
+        finally:
+            common.WORK, translate.translate_google = saved[:2]
+            os.environ.pop("TARGET_LANG") if saved[2] is None else os.environ.__setitem__("TARGET_LANG", saved[2])
+
+
 class CueTest(unittest.TestCase):
     def test_long_segment_is_split_at_punctuation(self):
         words = [{"start": i * 0.3, "end": i * 0.3 + 0.25, "text": ch} for i, ch in enumerate("今天天氣很好，我們一起去公園散步吧然後再去喝一杯咖啡聊聊天好不好呀")]
@@ -136,7 +189,7 @@ class RenderTest(unittest.TestCase):
         self.assertIn("번역 (b1)", dialogue)
         self.assertIn("原文 (an8)", dialogue)
         self.assertIn("Noto Sans CJK KR", ass)
-        self.assertIn("1\n00:00:00,000 --> 00:00:02,000\n번역 {\\b1}\n", build_srt(cues, "translation"))
+        self.assertIn("1\n00:00:00,000 --> 00:00:02,000\n번역 {\\b1}\n", build_srt(cues, lambda c: c["translation"]))
 
 
 if __name__ == "__main__":

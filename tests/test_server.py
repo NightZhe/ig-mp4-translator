@@ -20,12 +20,18 @@ def fake_stage(fail_at=None, message="Instagram 拒絕了這次下載"):
     def run(job, stage):
         if stage == fail_at:
             return message
+        tracks = list(dict.fromkeys([job.options["target_lang"], "zh-TW", "ko"]))
+        if stage == "download":
+            (job.dir / "source.json").write_text(json.dumps({"title": "  咖啡廳\n開箱  "}), encoding="utf-8")
         if stage == "translate":
-            data = {"language": "zh", "engine": "google", "cues": [{"text": "你好", "translation": "안녕하세요"}]}
+            data = {"language": "zh", "engine": "google", "tracks": tracks, "cues": [{"text": "你好", "translation": "안녕하세요"}]}
             (job.dir / "translated.json").write_text(json.dumps(data), encoding="utf-8")
         if stage == "render":
             (job.dir / "output.mp4").write_bytes(b"\0" * 2048)
-            (job.dir / f"subtitles.{job.options['target_lang']}.srt").write_text("1\n", encoding="utf-8")
+            (job.dir / "clean.mp4").write_bytes(b"\1" * 1024)
+            for lang in tracks:
+                (job.dir / f"subtitles.{lang}.srt").write_text("1\n", encoding="utf-8")
+                (job.dir / f"subtitles.{lang}.vtt").write_text(f"WEBVTT {lang}\n", encoding="utf-8")
         return None
 
     return run
@@ -92,7 +98,7 @@ class ServerTest(unittest.TestCase):
     def test_upload_rejections_leave_nothing_behind(self):
         server.run_stage = fake_stage()
         server.MAX_UPLOAD_BYTES = 1000
-        before = set(server.JOBS_DIR.iterdir())
+        before, known = set(server.JOBS_DIR.iterdir()), set(server.jobs)
         self.assertEqual(self.client.post("/api/uploads", params={"name": "a.mp4"}, content=b"x" * 1001).status_code, 413)
         self.assertEqual(self.client.post("/api/uploads", params={"name": "a.mp4"}, content=b"").status_code, 400)
         self.assertEqual(self.client.post("/api/uploads", params={"name": "a.mp4", "target_lang": "xx"}, content=b"x").status_code, 400)
@@ -100,9 +106,51 @@ class ServerTest(unittest.TestCase):
         res = self.client.post("/api/uploads", params={"name": "a.mp4"}, content=(b"x" * 400 for _ in range(4)))
         self.assertEqual(res.status_code, 413)
         self.assertEqual(set(server.JOBS_DIR.iterdir()), before)
-        self.assertEqual(server.jobs, {})
+        self.assertEqual(set(server.jobs), known)
         server.APP_PASSWORD = "secret"
         self.assertEqual(self.client.post("/api/uploads", params={"name": "a.mp4"}, content=b"x").status_code, 401)
+
+    def test_watch_page_gets_both_languages_and_a_clean_video(self):
+        server.run_stage = fake_stage()
+        job = self.wait(self.client.post("/api/jobs", json={"url": "instagram.com/reel/A1/", "target_lang": "ko"}).json()["id"])
+        self.assertEqual([t["code"] for t in job["result"]["tracks"]], ["zh-TW", "ko"])
+        self.assertEqual([t["native"] for t in job["result"]["tracks"]], ["中文", "한국어"])
+        self.assertTrue(job["result"]["watchable"])
+        self.assertEqual(job["title"], "咖啡廳 開箱")
+        base = f"/api/jobs/{job['id']}"
+        vtt = self.client.get(f"{base}/subtitles/zh-TW.vtt")
+        self.assertEqual((vtt.status_code, vtt.text), (200, "WEBVTT zh-TW\n"))
+        self.assertTrue(vtt.headers["content-type"].startswith("text/vtt"))
+        self.assertEqual(self.client.get(f"{base}/subtitles/ko.srt").status_code, 200)
+        self.assertEqual(self.client.get(f"{base}/clean", headers={"Range": "bytes=0-9"}).status_code, 206)
+        for bad in ("ja.vtt", "xx.vtt", "ko.ass", "..%2Fjob.json"):
+            self.assertEqual(self.client.get(f"{base}/subtitles/{bad}").status_code, 404, bad)
+        page = self.client.get(f"/w/{job['id']}")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("watch.js", page.text)
+
+    def test_finished_jobs_survive_a_restart_but_unfinished_ones_do_not(self):
+        server.run_stage = fake_stage()
+        done = self.wait(self.client.post("/api/jobs", json={"url": "instagram.com/reel/KEEP/"}).json()["id"])
+        server.run_stage = fake_stage(fail_at="download")
+        failed = self.wait(self.client.post("/api/jobs", json={"url": "instagram.com/reel/DROP/"}).json()["id"])
+        half = server.JOBS_DIR / "abcdefghijklmnop"  # 上傳或處理到一半就重啟的殘留
+        half.mkdir()
+        (half / "source.mp4").write_bytes(b"x")
+        other = server.JOBS_DIR / "lost+found"  # 不是我們的資料夾，不能動
+        other.mkdir(exist_ok=True)
+
+        self.ctx.__exit__(None, None, None)
+        server.jobs.clear()
+        self.ctx = TestClient(server.app)
+        self.client = self.ctx.__enter__()
+
+        again = self.client.get(f"/api/jobs/{done['id']}").json()
+        self.assertEqual((again["state"], again["title"], again["result"]), ("done", done["title"], done["result"]))
+        self.assertEqual(self.client.get(f"/api/jobs/{done['id']}/video").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/jobs/{failed['id']}").status_code, 404)
+        self.assertFalse(half.exists())
+        self.assertTrue(other.exists())
 
     def test_job_runs_all_stages_and_serves_result(self):
         server.run_stage = fake_stage()

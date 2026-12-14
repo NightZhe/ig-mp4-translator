@@ -20,6 +20,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let languages = [];
 let retentionHours = 24;
 let maxUploadMb = 1024;
+let watchLangs = []; // 觀看頁面應該要有的字幕語言
 let pickedFile = null; // 使用者選好、準備上傳的影片檔
 let current = null; // 目前顯示在進度卡片上的工作
 let pollToken = 0; // 每次切換工作就 +1，讓舊的輪詢迴圈自己停下來
@@ -232,6 +233,8 @@ function showResult(job) {
   $("result").dataset.job = job.id;
   $("video").src = videoUrl;
   $("download-video").href = videoUrl;
+  $("download-video").textContent = `下載影片（${langLabel(job.target_lang)}字幕）`;
+  showWatchLink(job);
   $("download-video").download = `${name}.mp4`;
   $("download-srt").href = `api/jobs/${job.id}/srt`;
   $("download-srt").download = `${name}.srt`;
@@ -241,6 +244,24 @@ function showResult(job) {
   $("result-note").textContent = `共 ${job.result.cue_count} 句字幕 · ${engine} · ${mb} MB · 成品保留 ${retentionHours} 小時`;
   $("result").hidden = false;
   prepareShare(job, videoUrl, `${name}.mp4`);
+}
+
+function showWatchLink(job) {
+  const tracks = job.result.tracks || [];
+  $("watch-box").hidden = !job.result.watchable;
+  if (!job.result.watchable) return;
+  const url = new URL(`w/${job.id}`, document.baseURI).href;
+  $("open-watch").href = url;
+  $("copy-watch").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast("已複製觀看連結");
+    } catch { prompt("複製這個連結：", url); } // 瀏覽器不給寫剪貼簿時，讓使用者自己複製
+  };
+  const have = tracks.map((t) => t.label).join("、");
+  const missing = watchLangs.filter((code) => !tracks.some((t) => t.code === code)).map(langLabel);
+  $("watch-note").textContent = `把連結傳給觀眾，他們可以自己切換字幕：${have}。`
+    + (missing.length ? `這次${missing.join("、")}字幕沒有翻成功（翻譯服務暫時忙碌），重新送出一次可以補上。` : "");
 }
 
 async function prepareShare(job, videoUrl, filename) {
@@ -345,6 +366,7 @@ async function init() {
     languages = config.languages;
     retentionHours = config.retention_hours;
     maxUploadMb = config.max_upload_mb || maxUploadMb;
+    watchLangs = config.watch_langs || [];
     $("password-row").hidden = !config.password_required;
     $("password-input").value = localStorage.getItem(PASSWORD_KEY) || "";
   } catch (e) {
